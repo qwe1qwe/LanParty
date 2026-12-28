@@ -116,11 +116,12 @@ jobs:
           if (-not (Test-Path "Build\LanParty\LanParty.exe")) { throw "Build-Ausgabe fehlt" }
           New-Item -ItemType Directory -Force dist | Out-Null
           Push-Location Build\LanParty
-          & 7z a -tzip -y "$env:GITHUB_WORKSPACE\dist\LanParty-$env:V-windows-x64.zip" * -xr!*_DoNotShip* -xr!*_BackUpThisFolder_ButDontShipItWithYourGame* -xr!*.log
+          & 7z a -tzip -y "$env:GITHUB_WORKSPACE\dist\LanParty-$env:V-windows-x64.zip" '*' '-xr!*_DoNotShip*' '-xr!*_BackUpThisFolder_ButDontShipItWithYourGame*' '-xr!*.log'
           $rc = $LASTEXITCODE
           Pop-Location
           # 7-Zip: 0 = ok, 1 = nur Warnungen, ab 2 = Fehler
           if ($rc -ge 2) { throw "7-Zip fehlgeschlagen (Exit $rc)" }
+          if ((Get-Item "dist\LanParty-$env:V-windows-x64.zip").Length -lt 10MB) { throw "Das ZIP ist leer oder unvollständig" }
           exit 0
 
       - uses: actions/upload-artifact@v6
