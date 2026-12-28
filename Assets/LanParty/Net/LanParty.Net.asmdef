@@ -1,0 +1,17 @@
+{
+    "name": "LanParty.Net",
+    "rootNamespace": "LanParty.Net",
+    "references": [
+        "LanParty.Core",
+        "LiteNetLib"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

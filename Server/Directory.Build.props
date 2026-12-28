@@ -1,0 +1,16 @@
+<Project>
+  <PropertyGroup>
+    <!-- Voreinstellung .NET 8 (läuft dank RollForward auch auf neueren Laufzeiten). Docker baut mit -p:LanPartyFramework=net10.0 -->
+    <LanPartyFramework Condition="'$(LanPartyFramework)' == ''">net8.0</LanPartyFramework>
+    <TargetFramework>$(LanPartyFramework)</TargetFramework>
+    <!-- Unity 6 übersetzt mit C# 9 – derselbe Code muss hier und dort bauen. -->
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>de</SatelliteResourceLanguages>
+    <!-- Zwischendateien außerhalb der Projektordner halten -->
+    <BaseIntermediateOutputPath>$(MSBuildThisFileDirectory)obj/$(MSBuildProjectName)/</BaseIntermediateOutputPath>
+  </PropertyGroup>
+</Project>

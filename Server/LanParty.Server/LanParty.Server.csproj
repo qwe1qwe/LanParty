@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>LanParty.Server</AssemblyName>
+    <Version>1.0.0</Version>
+    <!-- Läuft auch, wenn nur eine neuere .NET-Laufzeit installiert ist (z. B. .NET 10) -->
+    <RollForward>Major</RollForward>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <TieredPGO>true</TieredPGO>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <ProjectReference Include="../LanParty.Shared/LanParty.Shared.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,24 @@
+# LAN PARTY – Dedicated Server
+#   docker compose up -d --build
+#   docker compose logs -f
+#
+# Der Server speichert nichts, deshalb gibt es keinen Datenordner.
+services:
+  lanparty:
+    build:
+      context: ..
+      dockerfile: Server/Dockerfile
+    image: lanparty-server
+    container_name: lanparty
+    restart: unless-stopped
+    # Host-Netzwerk, damit die automatische Serversuche (UDP-Rundruf) im Container ankommt.
+    # Unter Docker Desktop (Windows/macOS) stattdessen die nächste Zeile durch
+    #   ports: ["${LANPARTY_PORT}:${LANPARTY_PORT}/udp"]
+    # ersetzen und in .env LANPARTY_PUBLIC_IP auf die LAN-Adresse des Rechners setzen.
+    network_mode: host
+    environment:
+      LANPARTY_PORT: ${LANPARTY_PORT}
+      LANPARTY_ROOMS: ${LANPARTY_ROOMS}
+      LANPARTY_NAME: ${LANPARTY_NAME}
+      LANPARTY_PUBLIC_IP: ${LANPARTY_PUBLIC_IP}
+      TZ: ${TZ}

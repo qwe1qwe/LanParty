@@ -1,0 +1,17 @@
+{
+    "name": "LanParty.Client",
+    "rootNamespace": "LanParty.Client",
+    "references": [
+        "LanParty.Core",
+        "LanParty.Net"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

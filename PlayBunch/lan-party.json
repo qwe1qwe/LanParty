@@ -1,0 +1,70 @@
+{
+  "launch": [
+    {
+      "id": "play",
+      "name": "Spielen",
+      "exe": "LanParty.exe",
+      "args": "-name \"{{username}}\""
+    },
+    {
+      "id": "host",
+      "name": "Ohne Server hosten",
+      "exe": "LanParty.exe",
+      "args": "-name \"{{username}}\" -host"
+    }
+  ],
+  "join": {
+    "args": "-join {{hostIp}}:{{hostPort}}",
+    "launch": "play",
+    "port": "27750"
+  },
+  "requirements": [],
+  "steps": [
+    {
+      "type": "firewall",
+      "name": "LAN PARTY",
+      "program": "LanParty.exe",
+      "direction": "in",
+      "protocol": "udp"
+    }
+  ],
+  "server": {
+    "enabled": true,
+    "name": "LAN PARTY Server",
+    "exe": "LanParty.exe",
+    "args": "-batchmode -nographics -dedicated -port {{server_port}} -rooms {{server_rooms}} -servername \"{{server_name}}\" -logFile \"{{temp}}\\LanParty-Server.log\"",
+    "stopCommand": "stop",
+    "statusCommand": "status",
+    "statusRegex": "(?<players>\\d+) Spieler",
+    "rcon": {
+      "protocol": "stdin"
+    },
+    "settings": [
+      {
+        "key": "name",
+        "label": "Servername",
+        "default": "LAN PARTY"
+      },
+      {
+        "key": "port",
+        "label": "Port (UDP, 27750–27757)",
+        "type": "number",
+        "default": "27750"
+      },
+      {
+        "key": "rooms",
+        "label": "Räume gleichzeitig",
+        "type": "select",
+        "default": "1",
+        "options": "1,2,3,4,5,6,7,8"
+      }
+    ],
+    "commands": [
+      {
+        "label": "Status",
+        "command": "status",
+        "group": "Info"
+      }
+    ]
+  }
+}

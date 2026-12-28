@@ -1,0 +1,24 @@
+# Unity
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Ll]ogs/
+[Uu]serSettings/
+[Mm]emoryCaptures/
+/Build/
+*.csproj.user
+/*.csproj
+/*.sln
+/*.slnx
+.vs/
+.idea/
+# .NET-Server
+Server/**/bin/
+Server/**/obj/
+Server/publish/
+# Zertifikate und Lizenzen
+/.secrets/
+*.pfx
+*.p12
+*.ulf
+/dist/

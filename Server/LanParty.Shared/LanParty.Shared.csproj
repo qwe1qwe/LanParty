@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Bindet Spiellogik und Netzwerkcode direkt aus dem Unity-Projekt ein. Es gibt also nur eine Quelle. -->
+  <PropertyGroup>
+    <AssemblyName>LanParty.Shared</AssemblyName>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);LITENETLIB_UNSAFE</DefineConstants>
+    <NoWarn>$(NoWarn);CS1591;CS0419;CS1574;CS1734</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Assets/LanParty/Core/**/*.cs" LinkBase="Core" />
+    <Compile Include="../../Assets/LanParty/Net/**/*.cs" LinkBase="Net" />
+    <Compile Include="../../Assets/Plugins/LiteNetLib/**/*.cs" LinkBase="LiteNetLib" />
+  </ItemGroup>
+</Project>

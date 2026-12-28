@@ -1,0 +1,20 @@
+{
+    "name": "LanParty.Editor",
+    "rootNamespace": "LanParty.EditorTools",
+    "references": [
+        "LanParty.Core",
+        "LanParty.Net",
+        "LanParty.Client"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}
