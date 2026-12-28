@@ -59,9 +59,12 @@ namespace LanParty.Online
                 sendQueueCapacity: 1024, receiveQueueCapacity: 1024);
             settings.WithReliableStageParameters(windowSize: 64);
             settings.WithRelayParameters(ref data);
-            var driver = Sockets
-                ? NetworkDriver.Create(new WebSocketNetworkInterface(), settings)
-                : NetworkDriver.Create(new UDPNetworkInterface(), settings);
+            // Kein „Sockets ? … : …": Im Browser fehlt UDPNetworkInterface im Paket ganz, der Code ließe sich nicht übersetzen
+#if UNITY_WEBGL && !UNITY_EDITOR
+            var driver = NetworkDriver.Create(new WebSocketNetworkInterface(), settings);
+#else
+            var driver = NetworkDriver.Create(new UDPNetworkInterface(), settings);
+#endif
             settings.Dispose();
             sure = driver.CreatePipeline(typeof(ReliableSequencedPipelineStage));
             fast = driver.CreatePipeline(typeof(UnreliableSequencedPipelineStage));
