@@ -62,8 +62,8 @@ jobs:
           - { name: Browser, id: web, target: WebGL, method: BuildWeb, modules: webgl }
     env:
       V: ${{ needs.test.outputs.version }}
-      # Eigener, frischer Paket-Cache statt des globalen im Benutzerprofil
-      UPM_CACHE_ROOT: ${{ github.workspace }}\..\upm-cache
+      # Eigener Paket-Cache statt des globalen im Benutzerprofil, er bleibt zwischen den Läufen erhalten
+      UPM_CACHE_ROOT: ${{ github.workspace }}\.upm-cache
     defaults:
       run:
         shell: pwsh
@@ -76,6 +76,13 @@ jobs:
           key: Library-${{ matrix.id }}-${{ hashFiles('Packages/packages-lock.json', 'Packages/manifest.json', 'ProjectSettings/ProjectVersion.txt') }}
           restore-keys: |
             Library-${{ matrix.id }}-
+
+      - uses: actions/cache@v5
+        with:
+          path: .upm-cache
+          key: upm-${{ matrix.id }}-${{ hashFiles('Packages/packages-lock.json') }}
+          restore-keys: |
+            upm-
 
       - name: Unity installieren
         uses: buildalon/unity-setup@v2
@@ -103,19 +110,35 @@ jobs:
             -executeMethod LanParty.EditorTools.BuildTool.${{ matrix.method }}
             -buildVersion ${{ needs.test.outputs.version }}
 
-      - name: Paket-Cache leeren (nach Fehlschlag)
-        if: steps.unity1.outcome == 'failure'
-        run: |
-          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:UPM_CACHE_ROOT", "$env:LOCALAPPDATA\Unity\cache", "Library\PackageCache", "Temp"
-          Write-Host "Paket-Cache geleert, zweiter Versuch folgt."
-
+      # Bei leerem Cache laden mehrere Pakete gleichzeitig dieselbe Zertifikats-Sperrliste und kommen sich dabei in die
+      # Quere („No cache entry for certificate-crl"). Der zweite Versuch behält den Cache deshalb: Dann liegt sie schon da.
       - name: Unity-Build (zweiter Versuch)
+        id: unity2
         if: steps.unity1.outcome == 'failure'
+        continue-on-error: true
         uses: buildalon/unity-action@v3
         with:
           project-path: ${{ github.workspace }}
           build-target: ${{ matrix.target }}
           log-name: Build-${{ matrix.id }}-retry
+          args: >-
+            -quit -batchmode -nographics
+            -executeMethod LanParty.EditorTools.BuildTool.${{ matrix.method }}
+            -buildVersion ${{ needs.test.outputs.version }}
+
+      - name: Paket-Cache leeren (nach zwei Fehlschlägen)
+        if: steps.unity2.outcome == 'failure'
+        run: |
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue "$env:UPM_CACHE_ROOT", "$env:LOCALAPPDATA\Unity\cache", "Library\PackageCache", "Temp"
+          Write-Host "Paket-Cache geleert, dritter Versuch folgt."
+
+      - name: Unity-Build (dritter Versuch)
+        if: steps.unity2.outcome == 'failure'
+        uses: buildalon/unity-action@v3
+        with:
+          project-path: ${{ github.workspace }}
+          build-target: ${{ matrix.target }}
+          log-name: Build-${{ matrix.id }}-retry2
           args: >-
             -quit -batchmode -nographics
             -executeMethod LanParty.EditorTools.BuildTool.${{ matrix.method }}
