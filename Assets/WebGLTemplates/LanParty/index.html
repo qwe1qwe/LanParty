@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="de">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#1b1238">
+    <title>{{{ PRODUCT_NAME }}}</title>
+    <link rel="icon" href="TemplateData/icon.png">
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #1b1238; color: #fff; font-family: system-ui, "Segoe UI", Roboto, sans-serif; }
+      #unity-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; outline: none; background: #1b1238; }
+      #loading {
+        position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 26px;
+        background: radial-gradient(circle at 50% 42%, #4a2f9c, #1b1238 70%); transition: opacity .4s;
+      }
+      #loading img { width: min(520px, 70vw); }
+      #bar { width: min(420px, 70vw); height: 16px; border-radius: 8px; background: #120a28; overflow: hidden; }
+      #fill { width: 0; height: 100%; border-radius: 8px; background: #ffd83d; transition: width .2s; }
+      #msg { min-height: 1.4em; max-width: 640px; padding: 0 20px; text-align: center; font-size: 17px; color: #cfc4f5; }
+      #msg.bad { color: #ff8f8f; }
+      #full {
+        position: fixed; right: 12px; bottom: 12px; display: none; padding: 7px 12px; border: 0; border-radius: 9px;
+        background: rgba(18, 10, 40, .6); color: #cfc4f5; font-size: 14px; cursor: pointer;
+      }
+      #full:hover { background: #120a28; color: #fff; }
+      :fullscreen #full { display: none !important; }
+    </style>
+  </head>
+  <body>
+    <canvas id="unity-canvas" tabindex="-1"></canvas>
+    <div id="loading">
+      <img src="TemplateData/logo.png" alt="{{{ PRODUCT_NAME }}}">
+      <div id="bar"><div id="fill"></div></div>
+      <div id="msg">Lädt …</div>
+    </div>
+    <button id="full">Vollbild</button>
+    <script>
+      var canvas = document.getElementById("unity-canvas"), loading = document.getElementById("loading");
+      var fill = document.getElementById("fill"), msg = document.getElementById("msg"), full = document.getElementById("full");
+
+      function fail(text) {
+        msg.textContent = text;
+        msg.className = "bad";
+        document.documentElement.dataset.state = "failed";
+      }
+
+      var config = {
+        arguments: [],
+        dataUrl: "Build/{{{ DATA_FILENAME }}}",
+        frameworkUrl: "Build/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_THREADS
+        workerUrl: "Build/{{{ WORKER_FILENAME }}}",
+#endif
+#if USE_WASM
+        codeUrl: "Build/{{{ CODE_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+        symbolsUrl: "Build/{{{ SYMBOLS_FILENAME }}}",
+#endif
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+        productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+        productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+        showBanner: function (text, type) {
+          if (type === "error") fail(text);
+          else console.log(text);
+        }
+      };
+
+      // Auf sehr dichten Bildschirmen reicht die doppelte Auflösung
+      config.devicePixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.addEventListener("contextmenu", function (e) { e.preventDefault(); });
+      full.onclick = function () {
+        document.documentElement.requestFullscreen().catch(function () { });
+        canvas.focus();
+      };
+
+      var script = document.createElement("script");
+      script.src = "Build/{{{ LOADER_FILENAME }}}";
+      script.onerror = function () { fail("Das Spiel konnte nicht geladen werden. Bitte die Seite neu laden."); };
+      script.onload = function () {
+        createUnityInstance(canvas, config, function (p) { fill.style.width = Math.round(p * 100) + "%"; })
+          .then(function () {
+            loading.style.opacity = "0";
+            setTimeout(function () { loading.style.display = "none"; }, 450);
+            if (document.fullscreenEnabled) full.style.display = "block";
+            document.documentElement.dataset.state = "ready";
+            canvas.focus();
+          })
+          .catch(function (e) { fail("Fehler beim Laden: " + e); });
+      };
+      document.body.appendChild(script);
+    </script>
+  </body>
+</html>

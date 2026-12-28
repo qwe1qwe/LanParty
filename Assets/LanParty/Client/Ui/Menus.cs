@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using LanParty.Core;
 using LanParty.Net;
+using LanParty.Online;
 using UnityEngine;
 using Avatar = LanParty.Core.Avatar;
 
@@ -21,7 +22,7 @@ namespace LanParty.Client
         private float _errorAt = -99;
         private string _code = "", _addr = "";
         private RoomSettings _host = new RoomSettings();
-        private LanSearch _search;
+        private RoomSearch _search;
         private readonly Avatar[] _crowd = new Avatar[9];
         private float _spin = 200;
         private float _pose;
@@ -42,8 +43,43 @@ namespace LanParty.Client
             _host.Bots = (byte)Settings.LastBots;
         }
 
+        /// <summary>Der Figuren-Editor ist mitten in der Lobby offen.</summary>
+        public bool Dressing { get; private set; }
+
+        public void Dress()
+        {
+            Go(Page.Avatar);
+            Dressing = true;
+            _pose = .8f;
+            World.I.Snap();
+            // Der Server vergibt eine andere Farbe, wenn die gewünschte schon weg war
+            var me = _app.Net.Session.Players.Find(o => o.Slot == _app.Net.MySlot);
+            if (me != null) Settings.Look.Color = me.Avatar.Color;
+        }
+
+        /// <summary>Zurück in die Lobby. Alle Änderungen gelten längst.</summary>
+        public void Undress()
+        {
+            Go(Page.Main);
+            Settings.Save();
+            World.I.Snap();
+        }
+
+        public void DressFrame(Painter p, float dt)
+        {
+            _age += dt;
+            _t += dt;
+            Scene(dt);
+            Ui.Fit(p, 1720, () => AvatarPage(p));
+        }
+
+        /// <summary>Farben anderer Menschen im Raum. Bots machen Platz.</summary>
+        private bool Taken(int color) =>
+            Dressing && _app.Net.Session.Players.Exists(o => !o.Bot && o.Slot != _app.Net.MySlot && o.Avatar.Color == color);
+
         public void Go(Page p)
         {
+            Dressing = false;
             if (p == Page.Options && Current != Page.Options) _backTo = Current;
             Current = p;
             _age = 0;
@@ -51,14 +87,14 @@ namespace LanParty.Client
             Ui.Focus(null);
             if (p == Page.Join)
             {
-                if (_search == null) _search = new LanSearch();
+                if (_search == null) _search = WebPage.Search();
             }
             else if (_search != null)
             {
                 _search.Dispose();
                 _search = null;
             }
-            if (p == Page.Main)
+            if (p == Page.Main && !_app.InRoom)
             {
                 Sound.Music("menu");
                 World.I.Apply(Mood.Cellar);
@@ -260,7 +296,7 @@ namespace LanParty.Client
             Btn("join", "Beitreten", BtnStyle.Good, 96, () => Go(Page.Join));
             Btn("figur", "Meine Figur", BtnStyle.Normal, 76, () => Go(Page.Avatar));
             Btn("opt", "Einstellungen", BtnStyle.Normal, 76, () => Go(Page.Options));
-            Btn("quit", "Beenden", BtnStyle.Quiet, 62, () => _app.Quit());
+            if (!WebPage.Active) Btn("quit", "Beenden", BtnStyle.Quiet, 62, () => _app.Quit());
 
             var s = World.I.ToScreen(Stage + Vector3.up * .1f);
             p.Title(Settings.Name, s.x, s.y + 74, 46, Color.white, Align.Center, 5, null, 420);
@@ -281,10 +317,13 @@ namespace LanParty.Client
 
         private void HostPage(Painter p)
         {
-            Header(p, "Spiel hosten", "Dein Rechner ist der Server. Alle im selben Netz können beitreten.");
+            Header(p, "Spiel hosten",
+                WebPage.Active
+                    ? "Dieser Browser-Tab ist der Server. Die anderen kommen mit dem Online-Code rein."
+                    : "Dein Rechner ist der Server. Alle im selben Netz können beitreten, mit „Online“ auch übers Internet.");
             float x = p.W / 2 - 430, y = 210;
             Ui.SlideIn(_age, 1, 0, 200);
-            p.Card(x, y, 860, 640, Pal.Panel.A(.96f));
+            p.Card(x, y, 860, 712, Pal.Panel.A(.96f));
             p.Text("Name des Raums", x + 40, y + 52, 28, Pal.Soft);
             string rn = _host.RoomName;
             Ui.TextField("raumname", x + 40, y + 78, 780, 74, ref rn, 24, "z. B. Kellerkinder 2026");
@@ -304,18 +343,23 @@ namespace LanParty.Client
             yy += 72;
             d = Ui.Choice("skill", x + 40, yy, 780, "Bot-Stärke", SkillNames[_host.BotSkill]);
             if (d != 0) _host.BotSkill = (byte)Mathf.Clamp(_host.BotSkill + d, 0, 2);
-            yy += 88;
+            yy += 72;
+            if (!WebPage.Active)
+                Ui.Toggle("online", x + 40, yy, 780, "Online spielbar (Unity Relay)", ref Settings.HostOnline);
+            yy += WebPage.Active ? 16 : 88;
 
-            p.Paragraph("Alles lässt sich in der Lobby noch ändern. Fragt Windows nach der Firewall, bitte für private Netzwerke zulassen – sonst findet dich niemand.",
+            p.Paragraph(WebPage.Active
+                    ? "Alles lässt sich in der Lobby noch ändern. Lass diesen Tab offen und im Vordergrund – wechselst du weg, bremst der Browser das Spiel für alle."
+                    : "Alles lässt sich in der Lobby noch ändern. Fragt Windows nach der Firewall, bitte für private Netzwerke zulassen – sonst findet dich niemand.",
                 x + 44, yy, 772, 24, Pal.Dim);
-            if (Ui.Button("los", x + 230, y + 530, 400, 88, "Raum öffnen", BtnStyle.Primary, true, 0, "ui_confirm"))
+            if (Ui.Button("los", x + 230, y + 602, 400, 88, "Raum öffnen", BtnStyle.Primary, true, 0, "ui_confirm"))
             {
                 if (string.IsNullOrWhiteSpace(_host.RoomName)) _host.RoomName = Settings.Name + "s Party";
                 Settings.RoomName = _host.RoomName;
                 Settings.LastRounds = _host.Rounds;
                 Settings.LastBots = _host.Bots;
                 Settings.Save();
-                if (!_app.Host(_host)) Error(_app.HostError);
+                if (!_app.Host(_host, Settings.HostOnline)) Error(_app.HostError);
             }
             p.Pop();
         }
@@ -333,16 +377,17 @@ namespace LanParty.Client
             float x = cx - 760;
             p.Card(x, 190, 560, 430, Pal.Panel.A(.96f));
             p.Title("Raumcode", x + 280, 246, 46, Color.white);
-            p.Text("Steht beim Host oben links in der Lobby", x + 280, 296, 24, Pal.Soft, Align.Center);
+            p.Text(WebPage.Active ? "Online-Code oder Raum auf dieser Seite" : "LAN oder online, steht oben links in der Lobby", x + 280, 296, 24,
+                Pal.Soft, Align.Center);
             bool go = Ui.TextField("code", x + 50, 330, 460, 118, ref _code, 9, "K7QPX", true, 70, true);
             if (Ui.Button("codego", x + 130, 482, 300, 82, "Los!", BtnStyle.Primary, _code.Length >= 5, 0, "ui_confirm") || go && _code.Length >= 5)
-                if (!_app.Net.JoinCode(_code))
+                if (!_app.JoinCode(_code))
                 {
                     Error(_app.Net.Error);
                     _app.Net.Leave();
                 }
             p.Pop();
-
+#if !UNITY_WEBGL || UNITY_EDITOR
             Ui.SlideIn(_age, 2, -300, 0);
             p.Card(x, 650, 560, 230, Pal.PanelDark.A(.96f));
             p.Text("Oder direkt per IP-Adresse", x + 40, 700, 28, Pal.Soft);
@@ -358,11 +403,11 @@ namespace LanParty.Client
                 }
             }
             p.Pop();
-
+#endif
             Ui.SlideIn(_age, 3, 300, 0);
             float rx = cx - 160, rw = 920;
             p.Card(rx, 190, rw, 690, Pal.Panel.A(.96f));
-            p.Title("Spiele im LAN", rx + 36, 246, 46, Color.white, Align.Left);
+            p.Title(WebPage.Active ? "Räume auf dieser Seite" : "Spiele im LAN", rx + 36, 246, 46, Color.white, Align.Left);
             float dots = Mathf.Repeat(_t * 1.5f, 1);
             for (int i = 0; i < 3; i++)
                 p.Ring(rx + rw - 60, 246, 8 + (dots + i) * 12, 3, Pal.Cyan.A((1 - (dots + i) / 3f) * .8f));
@@ -372,7 +417,9 @@ namespace LanParty.Client
             if (rooms.Count == 0)
             {
                 p.Text("Suche läuft …", rx + rw / 2, 470, 38, Color.white, Align.Center);
-                p.Paragraph("Noch nichts gefunden. Wenn ein Raum offen ist und hier nicht auftaucht, gib den Raumcode ein – der funktioniert auch, wenn das Netz keine Rundrufe durchlässt.",
+                p.Paragraph(WebPage.Active
+                        ? "Noch nichts gefunden. Läuft auf dieser Seite kein Server, kannst du selbst hosten oder einem Online-Raum per Code beitreten."
+                        : "Noch nichts gefunden. Wenn ein Raum offen ist und hier nicht auftaucht, gib den Raumcode ein – der funktioniert auch, wenn das Netz keine Rundrufe durchlässt.",
                     rx + 130, 530, rw - 260, 26, Pal.Soft, Align.Center);
             }
 
@@ -419,12 +466,13 @@ namespace LanParty.Client
                 if (!r.CanCreate) p.Text(r.Code, x + w - 24, y + 34, 28, Pal.Yellow, Align.Right, Typeface.Title);
                 if (r.Dedicated)
                     p.Text("Dedicated", x + w - 24, y + (r.CanCreate ? 49 : 70), 20, Pal.Lime, Align.Right);
-                else p.Text(r.EndPoint.Address.ToString(), x + w - 24, y + 70, 20, Pal.Dim, Align.Right);
+                else if (r.EndPoint != null)
+                    p.Text(r.EndPoint.Address.ToString(), x + w - 24, y + 70, 20, Pal.Dim, Align.Right);
             }
             if (fire)
             {
                 Sound.Play("ui_confirm");
-                _app.Net.Join(r.EndPoint, r.CanCreate ? JoinMode.Create : JoinMode.ByIndex, r.CanCreate ? 0 : r.Index);
+                _app.Join(r);
             }
         }
 
@@ -433,8 +481,11 @@ namespace LanParty.Client
         private void AvatarPage(Painter p)
         {
             bool first = Settings.Name.Length == 0 && !Ui.Editing;
-            Header(p, "Meine Figur", Settings.FirstRun ? "Willkommen! Gib dir einen Namen und such dir was Schickes aus." : null,
-                Settings.Name.Length > 0);
+            Header(p, Dressing ? "Neuer Look" : "Meine Figur",
+                Dressing ? "Die anderen sehen jede Änderung sofort. Startet die Partie, bist du automatisch dabei."
+                    : Settings.FirstRun ? "Willkommen! Gib dir einen Namen und such dir was Schickes aus."
+                    : null,
+                Settings.Name.Length > 0 && !Dressing);
             float cx = p.W / 2;
             string n = Settings.Name;
             Ui.SlideIn(_age, 1, 0, 120);
@@ -451,7 +502,8 @@ namespace LanParty.Client
                 Settings.FirstRun = false;
                 Settings.Save();
                 _app.ProfileChanged();
-                Go(Page.Main);
+                if (Dressing) Undress();
+                else Go(Page.Main);
             }
             p.Pop();
 
@@ -492,23 +544,27 @@ namespace LanParty.Client
             for (int i = 0; i < 32; i++)
             {
                 float bx = x + 60 + i % 6 * 80, by = y + 112 + i / 6 * 74;
-                if (Ui.Hit("farbe" + i, bx - 34, by - 32, 68, 64, out float ho, out _))
+                bool taken = Taken(i);
+                float ho = 0;
+                if (!taken && Ui.Hit("farbe" + i, bx - 34, by - 32, 68, 64, out ho, out _))
                 {
                     a.Color = (byte)i;
                     _pose = .35f;
                     Sound.Play("pop", .8f, .8f + i * .02f);
                 }
-                var c = Conv.PlayerColor(i);
+                var c = taken ? Conv.Mix(Conv.PlayerColor(i), Pal.Panel, .72f) : Conv.PlayerColor(i);
                 float r = 26 + ho * 4;
                 p.Circle(bx, by + 4, r, Conv.Mix(c, Color.black, .45f));
                 p.Circle(bx, by, r, c);
+                if (taken) Icons.Cross(p, bx, by, 15, Color.white.A(.5f));
                 if (a.Color == i)
                 {
                     p.Ring(bx, by, r + 7, 5, Color.white);
                     Icons.Check(p, bx, by, 20, Conv.Ink(c));
                 }
             }
-            p.Text("Im Raum ist jede Farbe nur einmal vergeben.", x + 260, y + 526, 22, Pal.Dim, Align.Center);
+            p.Text(Dressing ? "Durchgestrichene Farben hat schon jemand." : "Im Raum ist jede Farbe nur einmal vergeben.", x + 260, y + 526, 22,
+                Pal.Dim, Align.Center);
             p.Pop();
 
             if (!a.Equals(Settings.Look))
@@ -570,7 +626,7 @@ namespace LanParty.Client
             p.Card(x, y, 720, 640, Pal.Panel.A(.97f));
             p.Title("Bild", x + 36, y + 54, 42, Color.white, Align.Left);
             yy = y + 104;
-            gfx |= Ui.Toggle("voll", x + 24, yy, 672, "Vollbild", ref Settings.Fullscreen);
+            gfx |= Ui.Toggle("voll", x + 24, yy, 672, "Vollbild", ref Settings.Fullscreen, !WebPage.Active);
             yy += 72;
             gfx |= Ui.Toggle("vsync", x + 24, yy, 672, "V-Sync", ref Settings.VSync);
             yy += 72;

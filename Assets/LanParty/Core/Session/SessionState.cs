@@ -144,6 +144,9 @@ namespace LanParty.Core
     public sealed class SessionState
     {
         public string RoomCode = "";
+
+        /// <summary>Code für den Beitritt übers Internet (Unity Relay); leer, wenn der Raum nur im LAN erreichbar ist.</summary>
+        public string OnlineCode = "";
         public bool Dedicated;
 
         /// <summary>Bleibt bei einer Host-Übernahme gleich – daran erkennen Clients ihre Partie wieder.</summary>
@@ -221,6 +224,7 @@ namespace LanParty.Core
         public void Write(NetWriter w)
         {
             w.Str(RoomCode, 16);
+            w.Str(OnlineCode, 16);
             w.Bool(Dedicated);
             w.UInt(SessionKey);
             w.SByte(HostSlot);
@@ -256,7 +260,7 @@ namespace LanParty.Core
         {
             var s = new SessionState
             {
-                RoomCode = r.Str(16), Dedicated = r.Bool(), SessionKey = r.UInt(), HostSlot = r.SByte(),
+                RoomCode = r.Str(16), OnlineCode = r.Str(16), Dedicated = r.Bool(), SessionKey = r.UInt(), HostSlot = r.SByte(),
                 Settings = RoomSettings.Read(r),
                 Phase = (Phase)r.Byte(), Paused = r.Bool(), OnlyBots = r.Bool(), Speed = r.Byte(), PhaseMsLeft = r.Int(),
                 PhaseMsTotal = r.Int(),

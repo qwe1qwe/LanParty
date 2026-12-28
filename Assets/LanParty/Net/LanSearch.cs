@@ -1,3 +1,4 @@
+#if !UNITY_WEBGL || UNITY_EDITOR
 using System;
 using System.Collections.Generic;
 using System.Net;
@@ -7,27 +8,10 @@ using LiteNetLib;
 
 namespace LanParty.Net
 {
-    /// <summary>Ein im LAN gefundener Raum (oder ein leerer Dedicated Server mit freiem Platz).</summary>
-    public sealed class FoundRoom
-    {
-        public IPEndPoint EndPoint;
-        public string Server = "", Code = "", Name = "", Leader = "";
-        public bool Dedicated, Locked, CanCreate;
-        public int Index, Humans, Bots, Round, Rounds, Version;
-        public Phase Phase;
-        public uint SessionKey;
-        public int Ping;
-        public double Seen;
-
-        public bool Compatible => Version == Proto.Version;
-        public FoundRoom Copy() => (FoundRoom)MemberwiseClone();
-    }
-
     /// <summary>Sucht Server per Rundruf auf allen Netzwerkkarten und allen Spielports. Eigener Socket, unabhängig von einer Verbindung.</summary>
-    public sealed class LanSearch : INetEventListener, IDisposable
+    public sealed class LanSearch : RoomSearch, INetEventListener
     {
-        public const byte Query = 1, Answer = 2;
-        public readonly List<FoundRoom> Rooms = new List<FoundRoom>();
+        public const byte Query = 1;
         private readonly NetManager _net;
         private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
         private double _nextQuery;
@@ -45,7 +29,7 @@ namespace LanParty.Net
             _net.Start();
         }
 
-        public void Dispose()
+        public override void Dispose()
         {
             _net.Stop();
         }
@@ -67,7 +51,7 @@ namespace LanParty.Net
         public FoundRoom At(IPAddress a) =>
             _direct.Find(r => !r.CanCreate && r.EndPoint.Address.Equals(a)) ?? _direct.Find(r => r.EndPoint.Address.Equals(a));
 
-        public void Poll()
+        public override void Poll()
         {
             _net.PollEvents();
             double now = _clock.Elapsed.TotalSeconds;
@@ -104,37 +88,14 @@ namespace LanParty.Net
             try
             {
                 var r = new NetReader(reader.RawData, reader.Position, reader.AvailableBytes);
-                if (r.Str(16) != Proto.AppId || r.Byte() != Answer) return;
-                uint nonce = r.UInt();
                 double now = _clock.Elapsed.TotalSeconds;
-                int ping = _sent.TryGetValue(nonce, out double t) ? (int)((now - t) * 1000) : 0;
-
-                int version = r.Int();
-                string server = r.Str(48);
-                bool ded = r.Bool();
-                int free = r.Byte();
-                int n = r.Byte();
-                if (n > 8) return;
-
-                for (int i = 0; i < n; i++)
+                foreach (var f in FoundRoom.ReadAll(r, out uint nonce))
                 {
-                    var f = new FoundRoom
-                    {
-                        EndPoint = from, Server = server, Dedicated = ded, Version = version, Index = r.Byte(), Code = r.Str(16),
-                        Name = r.Str(48),
-                        Humans = r.Byte(), Bots = r.Byte(), Phase = (Phase)r.Byte(), Round = r.Byte(), Rounds = r.Byte(),
-                        Locked = r.Bool(),
-                        SessionKey = r.UInt(), Leader = r.Str(64), Ping = ping, Seen = now
-                    };
+                    f.EndPoint = from;
+                    f.Seen = now;
+                    f.Ping = _sent.TryGetValue(nonce, out double t) ? (int)((now - t) * 1000) : 0;
                     Merge(f);
                 }
-                if (ded && free > 0)
-                    Merge(new FoundRoom
-                    {
-                        EndPoint = from, Server = server, Dedicated = true, CanCreate = true, Version = version, Index = 255,
-                        Name = server,
-                        Ping = ping, Seen = now
-                    });
             }
             catch (ProtocolException)
             { }
@@ -170,3 +131,4 @@ namespace LanParty.Net
         public void OnNetworkLatencyUpdate(NetPeer peer, int latency) { }
     }
 }
+#endif

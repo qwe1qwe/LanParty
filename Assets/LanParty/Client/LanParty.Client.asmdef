@@ -3,7 +3,8 @@
     "rootNamespace": "LanParty.Client",
     "references": [
         "LanParty.Core",
-        "LanParty.Net"
+        "LanParty.Net",
+        "LanParty.Online"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

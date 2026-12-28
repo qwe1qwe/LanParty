@@ -1,4 +1,4 @@
-# Nur Spiellogik, Netzwerkcode und Server in den Build-Kontext
+# Nur Spiellogik, Netzwerkcode, Server und Browserversion in den Build-Kontext
 *
 !Assets/LanParty/Core
 !Assets/LanParty/Net
@@ -6,6 +6,7 @@
 !Server/Directory.Build.props
 !Server/LanParty.Shared
 !Server/LanParty.Server
+!Server/web
 **/bin
 **/obj
 **/*.meta

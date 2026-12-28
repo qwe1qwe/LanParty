@@ -1,7 +1,11 @@
+![LAN PARTY](PlayBunch/banner.jpg)
+
 # LAN PARTY
 
-Partyspiel für 2 bis 32 Leute im lokalen Netz: 16 Minispiele, Abstimmung vor jeder Runde, Gesamtwertung, Siegerehrung.
-Kein Konto, kein Internet, kein externer Server. Unity 6 (6000.0.58f2), C#, Windows.
+<img src="PlayBunch/cover.jpg" alt="Cover" width="230" align="right">
+
+Partyspiel für 2 bis 32 Leute, im LAN, online oder im Browser: 16 Minispiele, Abstimmung vor jeder Runde, Gesamtwertung, Siegerehrung.
+Im LAN ohne Konto, Internet und externen Server. Unity 6 (6000.0.58f2), C#, Windows und WebGL.
 
 ## Loslegen
 
@@ -19,6 +23,16 @@ Beitreten geht auf drei Wegen:
 
 Im Editor: Projekt öffnen, Szene `Assets/LanParty/Boot.unity`, Play. Den Build gibt es dort auch im Menü **LAN PARTY**.
 
+## Online spielen
+
+Der Host schaltet unter **Spiel hosten** „Online spielbar“ ein oder klickt später in der Lobby auf **Online öffnen**. Dort erscheint dann ein zweiter, achtstelliger Code, der mit `WW` beginnt. Den geben Leute von auswärts unter **Beitreten** ein, am PC oder im Browser. Leute im LAN spielen gleichzeitig im selben Raum mit und bleiben direkt verbunden.
+
+Die Verbindung vermittelt Unity Relay. Niemand braucht ein Konto oder eine Portfreigabe, der Host und die Leute von auswärts brauchen aber Internet.
+
+- Verlässt der Host das Spiel, übernimmt jemand aus dem LAN. Für die Online-Spieler endet die Partie dann, sie brauchen einen neuen Code.
+- Hostet jemand im Browser, muss der Tab im Vordergrund bleiben, denn Hintergrund-Tabs bremst der Browser aus.
+- Das Projekt ist mit dem Unity-Cloud-Projekt von Clunks verknüpft und teilt sich dessen Relay-Kontingent. Eigenes Projekt: im Editor unter *Edit → Project Settings → Services* verknüpfen und auf cloud.unity.com Relay einschalten.
+
 ## So läuft eine Partie
 
 Lobby → Abstimmung über drei zufällige Spiele → Regeln → Countdown → Spiel → Ergebnis → Gesamtstand → nächste Runde, am Ende die Siegerehrung.
@@ -31,6 +45,7 @@ Dazu kommen Bonuspunkte, jedes Spiel nennt seine Bonusregel vorab. Alles rechnet
 
 - Bei Gleichstand in der Abstimmung entscheidet das Los. Das letzte Spiel steht nicht sofort wieder zur Wahl.
 - Der Chef (Krone) stellt Runden, Bots, Abstimmungszeit und die Auswahl der Minispiele ein, kann Leute entfernen und den Raum abschließen.
+- Während der Wartezeit in der Lobby öffnet **Neuer Look** den Figuren-Editor. Farben, die schon jemand hat, sind durchgestrichen.
 - Bots füllen auf Wunsch auf bis zu 32 auf. Abstimmen dürfen nur Menschen.
 - Spielen nur noch Bots, weil alle Menschen ausgeschieden oder fertig sind, kann jeder vierfach vorspulen oder den Rest überspringen. Auch übersprungene Spiele rechnet der Server ganz zu Ende.
 - Wer mitten in einer Runde dazukommt, schaut zu und spielt ab der nächsten mit.
@@ -72,14 +87,24 @@ Ein eigener Server ist nicht nötig, jeder Rechner kann hosten. Wenn du trotzdem
 dotnet run -c Release --project Server/LanParty.Server -- --port 27750 --rooms 4 --name "Kellerserver"
 ```
 
-**Docker** (Linux):
+**Docker** (Linux), bringt die Browserversion gleich mit. Es reichen `compose.yml` und `.env` aus dem Ordner `Server`:
 
 ```
-cd Server
-docker compose up -d --build
+docker login ghcr.io -u qwe1qwe      nur bei privatem Repo; als Passwort ein Token mit dem Recht read:packages
+docker compose pull
+docker compose up -d
 ```
 
-Einstellungen stehen in `Server/.env`. Der Container nutzt das Host-Netzwerk, damit die automatische Suche funktioniert. Der Server speichert nichts, deshalb gibt es keinen Datenordner.
+Einstellungen stehen in `.env`. Der Container nutzt das Host-Netzwerk, damit die automatische Suche funktioniert. Der Server speichert nichts, deshalb gibt es keinen Datenordner.
+
+## Browserversion
+
+Mit dem Docker-Image läuft das Spiel auf `http://<Server>:8087`. Browser- und PC-Spieler treffen sich in denselben Räumen: Im Browser listet **Beitreten** die Räume dieses Servers auf, am PC findet ihn die LAN-Suche. Daneben kann man im Browser mit einem Online-Code (`WW…`) mitspielen oder selbst online hosten. Ein kopierter Code ist dort gleich ein Einladungslink: `https://…/?code=…`, wer mag mit `&name=…`.
+
+- **Hinter Nginx Proxy Manager:** Ziel `http://<Server>:8087`, **Websockets Support** einschalten, Zertifikat dazu, fertig. Übers Internet braucht es nur diesen Weg, der UDP-Port kann zu bleiben.
+- **Anderer Webserver:** Das `web.zip` aus dem Release läuft auf jedem, dann aber nur mit Online-Codes, weil der Spielserver fehlt.
+- **Unterschiede zum PC:** keine LAN-Suche, kein Beitritt per IP, keine Übernahme als Host. Gedacht ist die Browserversion für Rechner mit Tastatur oder Controller, nicht fürs Handy.
+- **Selbst bauen:** Im Unity Hub das Modul *Web Build Support* nachinstallieren, dann im Editor **LAN PARTY → Browser-Build erstellen**. Ergebnis ist `Build/Web`. Für ein eigenes Image dessen Inhalt nach `Server/web` kopieren und `docker build -f Server/Dockerfile -t lanparty .` ausführen.
 
 ## Netzwerk
 
@@ -88,6 +113,8 @@ Einstellungen stehen in `Server/.env`. Der Container nutzt das Host-Netzwerk, da
 | Protokoll | UDP |
 | Port | 27750, ist er belegt der nächste freie bis 27757 |
 | Suche | Rundruf an dieselben Ports |
+| Online | Unity Relay, verschlüsselt (DTLS, im Browser WebSocket über TLS) |
+| Browser zum Server | WebSocket auf dem Port der Seite, 8087/TCP |
 | Bandbreite | rund 10 kB/s je Spieler, beim Host mit 32 Spielern etwa 300 kB/s |
 
 In mehreren Subnetzen oder VLANs klappt die automatische Suche nicht, Raumcode und IP-Adresse schon. Wer Hosts auch nach einem Ausfall wechseln lassen will, sollte die Ports auf allen Rechnern freigeben.
@@ -98,14 +125,14 @@ Startparameter der EXE:
 |---|---|
 | `-name Julian` | Spielername |
 | `-join 192.168.1.20` oder `-join 192.168.1.20:27750` | direkt beitreten; antwortet der Server noch nicht, wird 25 Sekunden lang weiter versucht |
-| `-code K7QPX` | per Raumcode beitreten |
-| `-host` | sofort einen Raum öffnen |
+| `-code K7QPX` | per Raumcode beitreten, auch mit Online-Code |
+| `-host` | sofort einen Raum öffnen, mit `-online` auch übers Internet |
 | `-dedicated -port 27750 -rooms 4 -servername "Name"` | Dedicated Server, zusammen mit `-batchmode -nographics` |
 | `-selftest <Ordner>` | Selbsttest mit Bildschirmfotos und Bericht |
 
 ## PlayBunch
 
-`PlayBunch/lan-party.json` ist die fertige Konfiguration für den JSON-Tab im Admin-UI, daneben liegen Cover, Banner, Logo und Icon. Name, Beitritt und Dedicated Server laufen über die Startparameter oben.
+`PlayBunch/lan-party.json` ist die fertige Konfiguration für den JSON-Tab im Admin-UI, daneben liegen die Bilder: `cover.jpg` (Hochformat), `hero.jpg` (Banner ohne Schriftzug), `logo.png` und `icon.png`. `banner.jpg` ist das Bild am Anfang dieser Seite. Name, Beitritt und Dedicated Server laufen über die Startparameter oben.
 
 In den Ordner `files` des Spiels kommt der **Inhalt** von `Build\LanParty`, ohne `Server.log`. Danach im Admin-UI neu einlesen.
 
@@ -113,7 +140,7 @@ Startet ein Launcher den Server mit umgeleiteter Ein- und Ausgabe, öffnet sich 
 
 ## GitHub-Build
 
-`.github/workflows/build.yml` testet die Spiellogik, baut die Windows-Version, signiert sie und legt ein Release mit ZIP an. Ein Tag `v1.2.3` ergibt ein normales Release, ein Start von Hand unter *Actions* eine Vorabversion.
+`.github/workflows/build.yml` testet die Spiellogik, baut Windows- und Browserversion, signiert die EXE, legt das Docker-Image auf `ghcr.io/qwe1qwe/lanparty` ab und erstellt ein Release. Bevor das Image veröffentlicht wird, läuft es im Workflow, und acht Test-Clients spielen über WebSockets mit. Bilder der Browserversion aus Chrome liegen beim Lauf unter `browser-check`; mit ihnen lohnt sich nach dem ersten Lauf ein Blick auf die Darstellung. Ein Tag `v1.2.3` ergibt ein normales Release, ein Start von Hand unter *Actions* eine Vorabversion.
 
 Einmalig nach dem Anlegen des Repos: `powershell -ExecutionPolicy Bypass -File Tools\setup-secrets.ps1`. Das Unity-Konto braucht eine Personal-Lizenz und darf keine Zwei-Faktor-Anmeldung haben.
 
@@ -121,15 +148,17 @@ Einmalig nach dem Anlegen des Repos: `powershell -ExecutionPolicy Bypass -File T
 
 ```
 Assets/LanParty/Core      Spiellogik, Räume, Protokoll – reines C# ohne Unity
-Assets/LanParty/Net       Server, Client, LAN-Suche (auf LiteNetLib)
+Assets/LanParty/Net       Server, Client, LAN-Suche (auf LiteNetLib), Übertragungswege
+Assets/LanParty/Online    Unity Relay und alles, was nur im Browser vorkommt
+Assets/WebGLTemplates     Ladeseite der Browserversion
 Assets/LanParty/Client    Darstellung, Eingabe, Menüs, Ton
 Assets/LanParty/Editor    Build-Menü und Importregeln
-Server/LanParty.Server    Dedicated Server für die Konsole
+Server/LanParty.Server    Dedicated Server für die Konsole, liefert auch die Browserversion aus
 Server/LanParty.Tests     automatische Tests
 Tools                     Build-Skript, Generatoren für Musik, Geräusche und Schriftatlas
 ```
 
-Der Server simuliert jedes Spiel mit 60 Takten pro Sekunde und schickt 30-mal pro Sekunde den Stand. Clients senden nur Eingaben, berechnen die eigene Figur voraus und zeigen die anderen geglättet. Auch der Host verbindet sich ganz normal per UDP mit seinem eigenen Server, es gibt also nur einen Weg durch den Code.
+Der Server simuliert jedes Spiel mit 60 Takten pro Sekunde und schickt 30-mal pro Sekunde den Stand. Clients senden nur Eingaben, berechnen die eigene Figur voraus und zeigen die anderen geglättet. Auch der Host verbindet sich ganz normal mit seinem eigenen Server. Woher ein Spieler kommt (LAN, Relay, WebSocket), weiß nur die Übertragungsschicht in `Net/Links.cs` und `Net/UdpServer.cs`; Räume und Spiele merken davon nichts.
 
 Modelle, Musik und Geräusche entstehen vollständig im Code. Deshalb ist die Szene leer: `App.cs` baut beim Start alles auf.
 
@@ -215,6 +244,8 @@ Für Spiele mit laufenden Figuren gibt es `WalkGame` und `WalkView`: Bewegung, S
 cd Server
 dotnet run -c Release --project LanParty.Tests -- basics      Grundlagen
 dotnet run -c Release --project LanParty.Tests -- games       alle Minispiele mit 2 bis 32 Bots
+dotnet run -c Release --project LanParty.Tests -- links       LAN, Relay-Strom und direkte Verbindung im selben Raum
+dotnet run -c Release --project LanParty.Tests -- web http://localhost:8087   Browserzugang eines laufenden Servers
 dotnet run -c Release --project LanParty.Tests -- special     Beitritt, Wiederverbinden, Host-Wechsel, Dedicated Server
 dotnet run -c Release --project LanParty.Tests -- bots        Vorspulen und Überspringen in jedem Spiel, Lauf der Spieluhr
 dotnet run -c Release --project LanParty.Tests -- net 32 16   32 echte Netzwerk-Clients, 16 Runden (etwa 20 Minuten)
@@ -224,13 +255,17 @@ dotnet run -c Release --project LanParty.Tests -- net 32 16   32 echte Netzwerk-
 
 ### Was geprüft ist
 
-- Build mit Unity 6000.0.58f2 ohne Compiler- und Shaderfehler, Selbsttest der EXE ohne Fehler
+- Version 1.0: Build mit Unity 6000.0.58f2 ohne Compiler- und Shaderfehler, Selbsttest der EXE ohne Fehler
+- Seit 1.1: Code gegen Unity 6000.0.58f2 und die echten Relay-Pakete übersetzt, für Windows und WebGL
+- LAN, nachgestellte Relay-Verbindung und lokale Verbindung gemischt in einem Raum; acht WebSocket-Spieler auf dem Dedicated Server; Ladeseite und WebSocket-Anbindung in Chrome
 - Alle 16 Spiele mit 32 Netzwerk-Clients auf einem Rechner; am Ende haben alle denselben Punktestand
 - Vorspulen und Überspringen in allen 16 Spielen
 - Beitritt per Suche, Code und IP, abgeschlossener Raum, Rauswurf, Wiederverbinden, Host-Wechsel nach Verlassen und nach Absturz, mehrere Räume
 
 ### Was noch nicht geprüft ist
 
+- **Unity Relay:** Der Code ist gegen die echten Pakete übersetzt, aber noch nie mit dem echten Dienst gelaufen.
+- **Browserversion:** Der WebGL-Build entsteht erst im GitHub-Workflow. Darstellung, Ton und Tempo im Browser hat noch niemand gesehen.
 - **Echte LAN-Party:** Bisher liefen alle Clients auf einem Rechner. Mehrere PCs, WLAN und fremde Firewalls stehen aus.
 - **Spielgefühl:** Schwierigkeit und Dauer sind mit Bots eingestellt, nicht mit Menschen.
 - **Controller:** Die Belegung (Xbox-Schema) ist eingebaut, aber mit keinem echten Gerät getestet.
@@ -239,4 +274,4 @@ dotnet run -c Release --project LanParty.Tests -- net 32 16   32 echte Netzwerk-
 
 ## Lizenzen
 
-Fremde Bestandteile sind nur LiteNetLib (MIT) und die Schriften Titan One und Baloo 2 (SIL OFL). Die Texte stehen in `THIRD-PARTY-NOTICES.txt` und liegen auch neben der EXE.
+Fremde Bestandteile sind LiteNetLib (MIT), die Schriften Titan One und Baloo 2 (SIL OFL) und für das Onlinespiel Unitys Multiplayer-Pakete (Unity Companion License und Unity Terms of Service) samt Json.NET (MIT). Die Texte stehen in `THIRD-PARTY-NOTICES.txt` und liegen auch neben der EXE.

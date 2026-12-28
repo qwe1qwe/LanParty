@@ -22,7 +22,7 @@ namespace LanParty.Server
                 Help();
                 return 0;
             }
-            if (!TryRead(args, out var config, out string problem))
+            if (!TryRead(args, out var config, out int webPort, out string webRoot, out string problem))
             {
                 Console.Error.WriteLine(problem);
                 Console.Error.WriteLine("Hilfe: --help");
@@ -35,6 +35,18 @@ namespace LanParty.Server
                 Console.Error.WriteLine(server.Error);
                 return 1;
             }
+            WebHost web = null;
+            if (webPort > 0)
+                try
+                {
+                    web = WebHost.Start(server, webPort, webRoot, Log);
+                }
+                catch (Exception e)
+                {
+                    Console.Error.WriteLine($"Webserver startet nicht: {e.Message}");
+                    server.Stop(Reject.ServerClosing);
+                    return 1;
+                }
             Log("Räume entstehen, sobald jemand im Spiel unter „Beitreten“ diesen Server auswählt.");
 
             using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Quit);
@@ -44,6 +56,7 @@ namespace LanParty.Server
             Done.Wait();
             Log("Server wird beendet …");
             server.Stop(Reject.ServerClosing);
+            web?.Dispose();
             return 0;
         }
 
@@ -66,9 +79,12 @@ namespace LanParty.Server
                 }
         }
 
-        private static bool TryRead(string[] args, out ServerConfig config, out string problem)
+        private static bool TryRead(string[] args, out ServerConfig config, out int webPort, out string webRoot, out string problem)
         {
             config = null;
+            webPort = 0;
+            webRoot = Env("LANPARTY_WEB_ROOT", System.IO.Path.Combine(AppContext.BaseDirectory, "web"));
+            string web = Env("LANPARTY_WEB_PORT", "0");
             string port = Env("LANPARTY_PORT", Proto.DefaultPort.ToString(CultureInfo.InvariantCulture));
             string rooms = Env("LANPARTY_ROOMS", "4");
             string name = Env("LANPARTY_NAME", Environment.MachineName);
@@ -87,6 +103,8 @@ namespace LanParty.Server
                     case "--rooms": rooms = args[++i]; break;
                     case "--name": name = args[++i]; break;
                     case "--public-ip": publicIp = args[++i]; break;
+                    case "--web-port": web = args[++i]; break;
+                    case "--web-root": webRoot = args[++i]; break;
                     default: problem = "Unbekannte Option: " + args[i]; return false;
                 }
             }
@@ -94,6 +112,11 @@ namespace LanParty.Server
             if (!int.TryParse(port, NumberStyles.None, CultureInfo.InvariantCulture, out int portNumber) || portNumber < 1 || portNumber > 65535)
             {
                 problem = $"Ungültiger Port: {port}";
+                return false;
+            }
+            if (!int.TryParse(web, NumberStyles.None, CultureInfo.InvariantCulture, out webPort) || webPort > 65535)
+            {
+                problem = $"Ungültiger Web-Port: {web}";
                 return false;
             }
             if (!int.TryParse(rooms, NumberStyles.None, CultureInfo.InvariantCulture, out int roomCount) || roomCount < 1 || roomCount > 8)
@@ -140,6 +163,8 @@ namespace LanParty.Server
   --public-ip <IPv4>   Adresse, die im Raumcode steht    (LANPARTY_PUBLIC_IP)
                        Nur nötig, wenn der Server seine LAN-Adresse nicht selbst
                        kennt, z. B. in Docker ohne Host-Netzwerk.
+  --web-port <Zahl>    Browserversion auf diesem TCP-Port, 0 = aus   (LANPARTY_WEB_PORT)
+  --web-root <Ordner>  Ordner mit dem WebGL-Build, Standard web      (LANPARTY_WEB_ROOT)
 
 Damit das Spiel den Server von allein findet, muss der Port zwischen {Proto.DefaultPort} und {Proto.DefaultPort + Proto.PortRange - 1} liegen.
 Andere Ports gehen auch, dann aber nur über Raumcode oder IP:Port.");

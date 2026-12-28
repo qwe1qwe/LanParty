@@ -3,7 +3,7 @@ namespace LanParty.Core
     public static class Proto
     {
         /// <summary>Bei jeder inkompatiblen Änderung am Netzwerkformat erhöhen.</summary>
-        public const int Version = 2;
+        public const int Version = 3;
         public const string AppId = "LANPARTY";
         public const int DefaultPort = 27750;
 

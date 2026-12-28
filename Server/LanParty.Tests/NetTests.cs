@@ -161,7 +161,7 @@ namespace LanParty.Tests
 
     internal static class NetTests
     {
-        private static bool Until(Func<bool> done, Action tick, double seconds)
+        internal static bool Until(Func<bool> done, Action tick, double seconds)
         {
             var sw = Stopwatch.StartNew();
             double next = 0;

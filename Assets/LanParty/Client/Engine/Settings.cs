@@ -44,6 +44,7 @@ namespace LanParty.Client
             InvertY = PlayerPrefs.GetInt("invy", 0) != 0;
             Outlines = PlayerPrefs.GetInt("outline", 1) != 0;
             LastBots = PlayerPrefs.GetInt("bots", 0);
+            HostOnline = PlayerPrefs.GetInt("online", 0) != 0;
             LastRounds = PlayerPrefs.GetInt("rounds", 5);
             if (FirstRun) Save();
         }
@@ -74,8 +75,12 @@ namespace LanParty.Client
             PlayerPrefs.SetInt("outline", Outlines ? 1 : 0);
             PlayerPrefs.SetInt("bots", LastBots);
             PlayerPrefs.SetInt("rounds", LastRounds);
+            PlayerPrefs.SetInt("online", HostOnline ? 1 : 0);
             PlayerPrefs.Save();
         }
+
+        /// <summary>Hostet man, ist der Raum auch übers Internet erreichbar.</summary>
+        public static bool HostOnline;
 
         public static void ApplyGraphics()
         {
@@ -87,6 +92,7 @@ namespace LanParty.Client
             QualitySettings.shadowResolution = ShadowResolution.VeryHigh;
             QualitySettings.antiAliasing = 4;
 
+            if (LanParty.Online.WebPage.Active) return;    // die Größe bestimmt das Browserfenster
             var mode = Fullscreen ? FullScreenMode.FullScreenWindow : FullScreenMode.Windowed;
             if (Screen.fullScreenMode != mode)
             {

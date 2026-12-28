@@ -18,6 +18,16 @@ namespace LanParty.Tests
                 Console.WriteLine("== Minispiele mit Bots (ohne Netzwerk)");
                 ok &= SimTests.Games(args.Length > 1 ? args[1] : null);
             }
+            if (what == "all" || what == "links")
+            {
+                Console.WriteLine("== Netzwerk: LAN, Relay-Strom und direkter Draht gemischt");
+                ok &= LinkTests.Mixed();
+            }
+            if (what == "web")
+            {
+                Console.WriteLine("== Browserzugang eines laufenden Servers");
+                ok &= LinkTests.Web(args[1], args.Length > 2 ? int.Parse(args[2]) : 6);
+            }
             if (what == "all" || what == "special")
             {
                 Console.WriteLine("== Netzwerk: Sonderfälle");

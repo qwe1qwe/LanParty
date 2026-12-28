@@ -8,19 +8,27 @@ using UnityEngine;
 namespace LanParty.EditorTools
 {
     /// <summary>
-    /// Menü „LAN PARTY" und Batch-Einstieg für den Windows-Build.
+    /// Menü „LAN PARTY" und Batch-Einstieg für den Windows- und den Browser-Build.
     /// Kommandozeile: Unity.exe -batchmode -quit -projectPath . -executeMethod LanParty.EditorTools.BuildTool.BuildWindows
+    /// Für den Browser genauso mit BuildWeb und -buildTarget WebGL; dafür muss das WebGL-Modul im Unity Hub installiert sein.
     /// </summary>
     public static class BuildTool
     {
         private const string Scene = "Assets/LanParty/Boot.unity";
         private const string Exe = "Build/LanParty/LanParty.exe";
+        private const string Web = "Build/Web";
         private const string Notices = "THIRD-PARTY-NOTICES.txt";
 
         [MenuItem("LAN PARTY/Windows-Build erstellen", priority = 1)]
         public static void BuildFromMenu()
         {
-            if (Build()) EditorUtility.RevealInFinder(Exe);
+            if (Build(false)) EditorUtility.RevealInFinder(Exe);
+        }
+
+        [MenuItem("LAN PARTY/Browser-Build erstellen", priority = 2)]
+        public static void BuildWebFromMenu()
+        {
+            if (Build(true)) EditorUtility.RevealInFinder(Web + "/index.html");
         }
 
         [MenuItem("LAN PARTY/Startszene öffnen", priority = 20)]
@@ -30,25 +38,36 @@ namespace LanParty.EditorTools
         }
 
         /// <summary>Für -executeMethod: beendet Unity mit Code 1, wenn der Build scheitert.</summary>
-        public static void BuildWindows()
+        public static void BuildWindows() => Batch(false);
+
+        /// <summary>Wie <see cref="BuildWindows"/>, nur für den Browser.</summary>
+        public static void BuildWeb() => Batch(true);
+
+        private static void Batch(bool web)
         {
-            bool ok = Build();
+            bool ok = Build(web);
             if (Application.isBatchMode) EditorApplication.Exit(ok ? 0 : 1);
         }
 
-        private static bool Build()
+        private static bool Build(bool web)
         {
+            if (web && !BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.WebGL, BuildTarget.WebGL))
+            {
+                Debug.LogError("[LAN PARTY] Das WebGL-Modul fehlt: Unity Hub → Installs → Add modules → Web Build Support");
+                return false;
+            }
             Prepare();
             string version = Argument("-buildVersion");
             if (!string.IsNullOrEmpty(version)) PlayerSettings.bundleVersion = version;
-            Directory.CreateDirectory(Path.GetDirectoryName(Exe));
+            string target = web ? Web : Exe;
+            Directory.CreateDirectory(Path.GetDirectoryName(target));
             var options = new BuildPlayerOptions
             {
                 scenes = new[] { Scene },
-                locationPathName = Exe,
-                target = BuildTarget.StandaloneWindows64,
-                targetGroup = BuildTargetGroup.Standalone,
-                options = BuildOptions.CompressWithLz4HC
+                locationPathName = target,
+                target = web ? BuildTarget.WebGL : BuildTarget.StandaloneWindows64,
+                targetGroup = web ? BuildTargetGroup.WebGL : BuildTargetGroup.Standalone,
+                options = web ? BuildOptions.None : BuildOptions.CompressWithLz4HC
             };
             BuildReport report = BuildPipeline.BuildPlayer(options);
             BuildSummary sum = report.summary;
@@ -57,8 +76,9 @@ namespace LanParty.EditorTools
                 Debug.LogError($"[LAN PARTY] Build fehlgeschlagen: {sum.totalErrors} Fehler");
                 return false;
             }
-            AddExtras(Path.GetDirectoryName(Exe));
-            Debug.Log($"[LAN PARTY] Build fertig: {Path.GetFullPath(Exe)} ({sum.totalSize / 1048576} MB, {sum.totalTime.TotalSeconds:0} s)");
+            if (!web) AddExtras(Path.GetDirectoryName(Exe));
+            else if (File.Exists(Notices)) File.Copy(Notices, Path.Combine(Web, Notices), true);
+            Debug.Log($"[LAN PARTY] Build fertig: {Path.GetFullPath(target)} ({sum.totalSize / 1048576} MB, {sum.totalTime.TotalSeconds:0} s)");
             return true;
         }
 
@@ -100,6 +120,12 @@ namespace LanParty.EditorTools
             PlayerSettings.resizableWindow = true;
             PlayerSettings.fullScreenMode = FullScreenMode.FullScreenWindow;
             PlayerSettings.SetScriptingBackend(NamedBuildTarget.Standalone, ScriptingImplementation.Mono2x);
+            // Gepackt mit Entpacker im Lader: läuft auf jedem Webserver, auch ohne passende Kopfzeilen
+            PlayerSettings.WebGL.compressionFormat = WebGLCompressionFormat.Gzip;
+            PlayerSettings.WebGL.decompressionFallback = true;
+            PlayerSettings.WebGL.template = "PROJECT:LanParty";
+            PlayerSettings.WebGL.exceptionSupport = WebGLExceptionSupport.FullWithoutStacktrace;
+            PlayerSettings.insecureHttpOption = InsecureHttpOption.AlwaysAllowed;    // im LAN läuft die Seite ohne HTTPS
             var icon = AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/LanParty/Icon.png");
             if (icon != null) PlayerSettings.SetIcons(NamedBuildTarget.Unknown, new[] { icon }, IconKind.Any);
             EditorBuildSettings.scenes = new[] { new EditorBuildSettingsScene(Scene, true) };

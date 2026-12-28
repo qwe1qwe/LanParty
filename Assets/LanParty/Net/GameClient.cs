@@ -1,10 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using LanParty.Core;
-using LiteNetLib;
 
 namespace LanParty.Net
 {
@@ -20,7 +17,7 @@ namespace LanParty.Net
     /// Clientseite: verbindet sich, hält eine Kopie des Raumzustands und des Minispiels und kümmert sich selbstständig um
     /// Wiederverbindung und Host-Übernahme. Wird einmal je Bild über <see cref="Poll"/> versorgt.
     /// </summary>
-    public sealed class GameClient : INetEventListener, IDisposable
+    public sealed partial class GameClient : IDisposable
     {
         public enum Mode { Idle, Connecting, Online, Recovering, Lost }
 
@@ -34,7 +31,7 @@ namespace LanParty.Net
         public PlayerInfo Me => Session?.Get(MySlot);
         public bool IsLeader => Me != null && Me.Leader;
         public int StateVersion { get; private set; }
-        public int Ping => _peer?.Ping ?? 0;
+        public int Ping => _lan?.Ping ?? _rtt;
 
         public readonly Queue<string> Toasts = new Queue<string>();
 
@@ -49,21 +46,18 @@ namespace LanParty.Net
         public Func<SessionState, int> TakeOver;
         public readonly PlayerProfile Profile;
 
-        private readonly NetManager _net;
-        private NetPeer _peer;
+        private ILanSide _lan;    // UDP; fehlt im Browser
+        private IDialer _link;    // Relay, WebSocket oder direkter Draht
+        private Func<IDialer> _redial;
+        private bool _greeted;
+        private double _heard, _nextPing, _pingSent;
+        private int _rtt;
         private readonly Stopwatch _clock = Stopwatch.StartNew();
         private readonly NetReader _reader = new NetReader();
         private readonly NetWriter _w = new NetWriter(256);
-        private LanSearch _search;
         private double _phaseAt, _connectStarted, _recoverStart, _nextTry;
-        private string _wantCode;
-        private IPAddress _wantIp;
-        private int _wantPort;
-        private bool _pendingDirect;
-        private IPEndPoint _lastServer;
         private int _lastIndex;
-        private int _rank;
-        private bool _closing, _tookOver;
+        private bool _tookOver;
         private double _offset;
         private bool _offsetValid;
         private int _speed = 1;
@@ -78,103 +72,39 @@ namespace LanParty.Net
         public GameClient(PlayerProfile profile)
         {
             Profile = profile;
-            _net = new NetManager(this)
-            {
-                AutoRecycle = true, IPv6Enabled = false, UpdateTime = 5, DisconnectTimeout = 6000, PingInterval = 700,
-                MaxConnectAttempts = 8,
-                ReconnectDelay = 400, MtuDiscovery = false, MtuOverride = 1400
-            };
-            _net.Start();
+            StartLan();
         }
+
+        partial void StartLan();
 
         public void Dispose()
         {
-            StopSearch();
-            _net.Stop();
+            DropPeer();
+            _lan?.Dispose();
+        }
+
+        /// <summary>Der UDP-Teil des Clients steht in GameClient.Lan.cs und entfällt im Browser.</summary>
+        private interface ILanSide : IDisposable
+        {
+            int? Ping { get; }
+            bool Ready { get; }
+            void Poll();
+            void PollConnecting(double seconds);
+            void PollRecovery(double seconds);
+
+            /// <summary>false: Über LAN lässt sich diese Partie nicht retten.</summary>
+            bool StartRecovery(bool closing);
+            void Send(NetWriter w, bool reliable);
+            void Flush(bool wait);
+            void Drop();
+            void StopSearch();
         }
 
         // ---------------------------------------------------------------- Verbinden
 
-        public void Join(IPEndPoint ep, JoinMode mode, int index)
-        {
-            Begin();
-            StatusText = $"Verbinde mit {ep} …";
-            Connect(ep, mode, index);
-        }
-
-        /// <summary>Beitritt per Raumcode: Rundruf und gezielte Anfrage laufen parallel, die erste Antwort gewinnt.</summary>
-        public bool JoinCode(string code)
-        {
-            Begin();
-            _wantCode = RoomCode.Normalize(code);
-            StatusText = $"Suche Raum {_wantCode} …";
-            _search = new LanSearch();
-
-            if (RoomCode.TryDecode(_wantCode, out uint ip, out int port, out int room))
-            {
-                _wantIp = LanInfo.ToAddress(ip);
-                _wantPort = port;
-                _lastIndex = room;
-                _pendingDirect = true;
-                _search.Probe(_wantIp);
-                return true;
-            }
-            Fail("Diesen Raumcode gibt es nicht – bitte prüfen.");
-            return false;
-        }
-
-        /// <summary>Beitritt per IP-Adresse, optional mit Port ("192.168.1.20" oder "192.168.1.20:27750").</summary>
-        public bool JoinAddress(string text)
-        {
-            Begin();
-            text = (text ?? "").Trim();
-            int port = 0;
-            int c = text.LastIndexOf(':');
-            if (c > 0)
-            {
-                int.TryParse(text.Substring(c + 1), out port);
-                text = text.Substring(0, c);
-            }
-
-            IPAddress ip = null;
-            if (!IPAddress.TryParse(text, out ip))
-            {
-                try
-                {
-                    foreach (var a in Dns.GetHostAddresses(text))
-                        if (a.AddressFamily == AddressFamily.InterNetwork)
-                        {
-                            ip = a;
-                            break;
-                        }
-                }
-                catch (Exception)
-                { }
-            }
-            if (ip == null)
-            {
-                Fail("Diese Adresse kenne ich nicht.");
-                return false;
-            }
-            if (port > 0)
-            {
-                Connect(new IPEndPoint(ip, port), JoinMode.Any, 0);
-                StatusText = $"Verbinde mit {ip}:{port} …";
-                return true;
-            }
-            _wantCode = null;
-            _wantIp = ip;
-            _wantPort = Proto.DefaultPort;
-            _pendingDirect = true;
-            _search = new LanSearch();
-            _search.Probe(ip);
-            StatusText = $"Suche Server auf {ip} …";
-            return true;
-        }
-
         private void Begin()
         {
-            StopSearch();
+            _lan?.StopSearch();
             DropPeer();
             State = Mode.Connecting;
             Error = "";
@@ -183,28 +113,33 @@ namespace LanParty.Net
             Game = null;
             MySlot = -1;
             _connectStarted = Now;
-            _wantCode = null;
-            _wantIp = null;
-            _pendingDirect = false;
             _tookOver = false;
+            _redial = null;
         }
 
-        private void Fail(string why)
+        /// <summary>Über eine fertige Verbindung beitreten (Relay, WebSocket, direkter Draht). redial baut sie nach einem Abriss neu auf.</summary>
+        public void Join(Func<IDialer> redial, JoinMode mode, int index, string status)
         {
-            StopSearch();
-            DropPeer();
-            State = Mode.Lost;
-            Error = why;
-            Session = null;
-            Game = null;
-            MySlot = -1;
-        }
-
-        private void Connect(IPEndPoint ep, JoinMode mode, int index)
-        {
-            DropPeer();
-            _lastServer = ep;
+            Begin();
+            StatusText = status;
+            _redial = redial;
+            _mode = mode;
             _lastIndex = index;
+            Dial();
+        }
+
+        private JoinMode _mode;
+
+        private void Dial()
+        {
+            DropPeer();
+            _link = _redial();
+            _greeted = false;
+            _connectStarted = _heard = Now;
+        }
+
+        private NetWriter Hello(JoinMode mode, int index)
+        {
             var w = new NetWriter(256);
             w.Str(Proto.AppId);
             w.Int(Proto.Version);
@@ -213,35 +148,39 @@ namespace LanParty.Net
             w.Str(Profile.Name, 64);
             Profile.Avatar.Write(w);
             w.Str(Profile.Token);
+            return w;
+        }
 
-            _peer = _net.Connect(ep, new ReadOnlySpan<byte>(w.Data, 0, w.Length)) as NetPeer;
-            _connectStarted = Now;
+        private void Fail(string why)
+        {
+            _lan?.StopSearch();
+            DropPeer();
+            State = Mode.Lost;
+            Error = why;
+            Session = null;
+            Game = null;
+            MySlot = -1;
         }
 
         private void DropPeer()
         {
-            if (_peer == null) return;
-            var p = _peer;
-            _peer = null;
-            _net.DisconnectPeer(p);
-        }
-
-        private void StopSearch()
-        {
-            _search?.Dispose();
-            _search = null;
+            _lan?.Drop();
+            if (_link == null) return;
+            var l = _link;
+            _link = null;
+            if (l.Open) l.Send(new[] { Frame.Bye, (byte)0 }, 2, true);
+            l.Close();
         }
 
         /// <summary>Raum bewusst verlassen (Platz wird frei).</summary>
         public void Leave()
         {
-            if (State == Mode.Online && _peer != null)
+            if (State == Mode.Online)
             {
                 SendSimple(Msg.LeaveRoom);
-                _net.TriggerUpdate();
-                System.Threading.Thread.Sleep(30);
+                if (_link == null) _lan?.Flush(true);
             }
-            StopSearch();
+            _lan?.StopSearch();
             DropPeer();
             State = Mode.Idle;
             Session = null;
@@ -254,119 +193,119 @@ namespace LanParty.Net
 
         public void Poll()
         {
-            _net.PollEvents();
-            _search?.Poll();
-            if (State == Mode.Connecting) PollConnecting();
+            _lan?.Poll();
+            if (_link != null) PollLink();
+            if (State == Mode.Connecting)
+            {
+                double t = Now - _connectStarted;
+                if (_redial == null) _lan?.PollConnecting(t);
+                else if (t > 20) Fail("Keine Antwort. Ist der Raum noch offen?");
+            }
             else if (State == Mode.Recovering) PollRecovery();
             if (Game != null) Game.Tick = (int)Math.Floor(ServerTick);
         }
 
-        private void PollConnecting()
+        /// <summary>Verbindung ohne UDP: anmelden, sobald sie steht, Nachrichten auspacken, Lebenszeichen austauschen.</summary>
+        private void PollLink()
         {
-            double t = Now - _connectStarted;
-            if (_search != null && _peer == null)
+            var link = _link;
+            link.Poll();
+            if (link.Open && !_greeted)
             {
-                var hit = _wantCode != null ? _search.Rooms.Find(r => !r.CanCreate && r.Code == _wantCode) : _search.At(_wantIp);
-                if (hit != null)
+                _greeted = true;
+                _heard = Now;
+                var w = Hello(_mode, _lastIndex);
+                link.Send(Frame.Pack(Frame.Hello, w.Data, w.Length), w.Length + 1, true);
+            }
+            while (link == _link && link.TryReceive(out var m))
+            {
+                _heard = Now;
+                if (m.Length == 0) continue;
+                switch (m[0])
                 {
-                    StopSearch();
-                    if (!hit.Compatible)
-                    {
-                        Fail(RejectText.Of(Reject.WrongVersion));
-                        return;
-                    }
-                    Connect(hit.EndPoint, hit.CanCreate ? JoinMode.Create : JoinMode.ByIndex, hit.Index);
-                    return;
-                }
-                if (_pendingDirect && t > 2.5)
-                {
-                    _pendingDirect = false;
-                    Connect(new IPEndPoint(_wantIp, _wantPort), _wantCode != null ? JoinMode.ByIndex : JoinMode.Any, _lastIndex);
-                    return;
+                    case Frame.Data: OnMessage(m, 1, m.Length - 1); break;
+                    case Frame.Ping: link.Send(new[] { Frame.Pong }, 1, true); break;
+                    case Frame.Pong: _rtt = (int)((Now - _pingSent) * 1000); break;
+                    case Frame.Bye: OnGone(m.Length > 1 ? (Reject)m[1] : Reject.None, ""); return;
                 }
             }
-            if (t > 9)
-                Fail(_wantCode != null
-                    ? $"Raum {_wantCode} antwortet nicht. Läuft der Host noch, und lässt seine Firewall das Spiel zu?"
-                    : "Keine Antwort. Läuft der Host noch, und lässt seine Firewall das Spiel zu?");
+            if (link != _link) return;
+            if (link.Closed || _greeted && Now - _heard > Frame.Timeout) OnGone(Reject.None, link.Problem);
+            else if (_greeted && Now > _nextPing)
+            {
+                _nextPing = Now + Frame.PingEvery;
+                _pingSent = Now;
+                link.Send(new[] { Frame.Ping }, 1, true);
+            }
         }
 
         // ---------------------------------------------------------------- Wiederverbinden / Host-Übernahme
 
         private void StartRecovery(bool closing)
         {
-            _closing = closing;
-            var s = Session;
-            if (s == null || Me == null)
+            if (Session == null || Me == null)
             {
                 Fail("Verbindung verloren.");
                 return;
             }
-
-            var heirs = new List<PlayerInfo>();
-            foreach (var p in s.Players)
-                if (!p.Bot && (p.Online || p.Slot == MySlot) && p.Slot != s.HostSlot) heirs.Add(p);
-
-            heirs.Sort((a, b) => a.Id.CompareTo(b.Id));
-            _rank = heirs.FindIndex(p => p.Slot == MySlot);
-            if (closing && heirs.Count < 2)
+            if (_redial == null ? _lan == null || !_lan.StartRecovery(closing) : closing)
             {
                 Fail("Der Host hat das Spiel verlassen.");
                 return;
             }
-
             State = Mode.Recovering;
             _recoverStart = Now;
-            _nextTry = 0;
-            _peer = null;
-            StopSearch();
-            _search = new LanSearch();
-            _search.Probe(_lastServer.Address);
-
-            foreach (var p in heirs)
-                if (p.Address != 0) _search.Probe(LanInfo.ToAddress(p.Address));
+            _nextTry = _redial == null ? 0 : Now + 1;
             StatusText = closing ? "Host ist weg – neuer Host wird gesucht …" : "Verbindung verloren – verbinde neu …";
         }
 
         private void PollRecovery()
         {
             double t = Now - _recoverStart;
-            if (_peer != null)
+            if (_redial == null) _lan?.PollRecovery(t);
+            else if (_link == null)
             {
-                if (Now - _connectStarted > 5) DropPeer();
+                if (Now > _nextTry) Dial();
+            }
+            else if (Now - _connectStarted > 10) DropPeer();
+            if (State == Mode.Recovering && t > 30) Fail("Die Verbindung ist verloren gegangen.");
+        }
+
+        /// <summary>Die Verbindung ist weg, mit oder ohne Angabe von Gründen.</summary>
+        private void OnGone(Reject why, string problem)
+        {
+            DropPeer();
+            LastReject = why;
+            if (State == Mode.Recovering)
+            {
+                _nextTry = Now + 2;
+                if (why == Reject.Kicked || why == Reject.RoomClosed || why == Reject.RoomNotFound && _redial != null)
+                    Fail(RejectText.Of(why));
                 return;
             }
-            var hit = _search.Rooms.Find(r => !r.CanCreate && r.SessionKey == Session.SessionKey);
-            if (hit != null && Now > _nextTry)
+            if (State == Mode.Connecting)
             {
-                _nextTry = Now + 1.5;
-                Connect(hit.EndPoint, JoinMode.ByIndex, hit.Index);
+                Fail(why != Reject.None ? RejectText.Of(why)
+                    : problem.Length > 0 ? problem
+                    : "Keine Antwort vom Host. Ist die Adresse richtig und lässt die Firewall das Spiel zu?");
                 return;
             }
-            double myTurn = (_closing ? 0.6 : 7.0) + Math.Max(0, _rank) * 4.0;
-            if (!_tookOver && _rank >= 0 && t > myTurn && TakeOver != null)
-            {
-                _tookOver = true;
-                int port = TakeOver(Session);
-                if (port > 0)
-                {
-                    StatusText = "Du bist jetzt der Host!";
-                    _recoverStart = Now;
-                    Connect(new IPEndPoint(IPAddress.Loopback, port), JoinMode.ByIndex, 0);
-                    return;
-                }
-            }
-            if (t > 30) Fail("Die Verbindung ist verloren gegangen.");
+            if (State != Mode.Online) return;
+            if (why == Reject.ServerClosing) StartRecovery(true);
+            else if (why != Reject.None) Fail(RejectText.Of(why));
+            else StartRecovery(false);
         }
 
         // ---------------------------------------------------------------- Senden
 
-        private bool Ready => _peer != null && _peer.ConnectionState == ConnectionState.Connected;
-
         private void Send(NetWriter w, bool reliable = true)
         {
-            if (Ready)
-                _peer.Send(w.Data, 0, w.Length, 0, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            if (_link != null)
+            {
+                if (_link.Open && _greeted)
+                    _link.Send(Frame.Pack(Frame.Data, w.Data, w.Length), w.Length + 1, reliable);
+            }
+            else if (_lan != null && _lan.Ready) _lan.Send(w, reliable);
         }
 
         public void SendSimple(Msg m)
@@ -433,7 +372,7 @@ namespace LanParty.Net
             _w.Byte(_recentCount);
             for (int i = _recentCount - 1; i >= 0; i--) _recent[i].Write(_w);
             Send(_w, false);
-            _net.TriggerUpdate();
+            _lan?.Flush(false);
         }
 
         // ---------------------------------------------------------------- Zeit
@@ -487,11 +426,10 @@ namespace LanParty.Net
 
         // ---------------------------------------------------------------- Empfangen
 
-        public void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channelNumber, DeliveryMethod deliveryMethod)
+        private void OnMessage(byte[] data, int offset, int length)
         {
-            if (peer != _peer) return;
             var r = _reader;
-            r.Set(reader.RawData, reader.Position, reader.AvailableBytes);
+            r.Set(data, offset, length);
 
             try
             {
@@ -500,7 +438,7 @@ namespace LanParty.Net
                     case Msg.Welcome:
                         MySlot = r.Byte();
                         State = Mode.Online;
-                        StopSearch();
+                        _lan?.StopSearch();
                         StatusText = "";
                         _tookOver = false;
                         break;
@@ -575,40 +513,5 @@ namespace LanParty.Net
                 Game.LocalSlot = Game.Setup.Has(MySlot) ? MySlot : -1;
             }
         }
-
-        public void OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
-        {
-            if (peer != _peer) return;
-            _peer = null;
-            var why = Reject.None;
-            if (info.AdditionalData != null && info.AdditionalData.AvailableBytes > 0)
-                why = (Reject)info.AdditionalData.GetByte();
-            LastReject = why;
-
-            if (State == Mode.Recovering)
-            {
-                if (why == Reject.Kicked || why == Reject.RoomClosed) Fail(RejectText.Of(why));
-                return;
-            }
-            if (State == Mode.Connecting)
-            {
-                if (_search != null && _wantCode != null && why == Reject.None) return;    // Suche läuft noch
-                Fail(why != Reject.None
-                    ? RejectText.Of(why)
-                    : "Keine Antwort vom Host. Ist die Adresse richtig und lässt die Firewall das Spiel zu?");
-                return;
-            }
-            if (State != Mode.Online) return;
-            if (why == Reject.ServerClosing) StartRecovery(true);
-            else if (why != Reject.None) Fail(RejectText.Of(why));
-            else if (info.Reason == DisconnectReason.RemoteConnectionClose) StartRecovery(false);
-            else StartRecovery(false);
-        }
-
-        public void OnPeerConnected(NetPeer peer) { }
-        public void OnConnectionRequest(ConnectionRequest request) => request.RejectForce();
-        public void OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }
-        public void OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType) { }
-        public void OnNetworkLatencyUpdate(NetPeer peer, int latency) { }
     }
 }

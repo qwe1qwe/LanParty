@@ -184,6 +184,13 @@ namespace LanParty.Core
             _dirty = true;
         }
 
+        public void ShowOnlineCode(string code)
+        {
+            if (S.OnlineCode == code) return;
+            S.OnlineCode = code;
+            _dirty = true;
+        }
+
         /// <summary>Nach dem Beitritt: Zustand und laufendes Spiel schicken.</summary>
         public void Welcome(int slot)
         {

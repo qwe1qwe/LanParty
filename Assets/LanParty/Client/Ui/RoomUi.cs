@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using LanParty.Core;
 using LanParty.Net;
+using LanParty.Online;
 using UnityEngine;
 using Avatar = LanParty.Core.Avatar;
 
@@ -78,6 +79,11 @@ namespace LanParty.Client
             switch (S.Phase)
             {
                 case Phase.Lobby:
+                    if (_app.Menus.Dressing)
+                    {
+                        _app.Menus.DressFrame(p, dt);
+                        break;
+                    }
                     if (view != null)
                     {
                         view.Hud(p);
@@ -152,33 +158,39 @@ namespace LanParty.Client
             bool lead = Net.IsLeader;
             float lx = 24;
             Ui.SlideIn(_age, 0, -480, 0);
-            p.Card(lx, 24, 452, 158, Pal.Panel.A(.95f));
+            bool local = s.RoomCode.Length > 0, row = !s.Dedicated && (local || s.OnlineCode.Length == 0);
+            float down = row ? 50 : 0;
+            p.Card(lx, 24, 452, 158 + down, Pal.Panel.A(.95f));
             p.Text(s.Settings.RoomName, lx + 26, 56, 27, Pal.Soft, Align.Left, null, 0, null, 0, 300);
-            p.Text("Raumcode", lx + 426, 56, 22, Pal.Dim, Align.Right);
-            string code = s.RoomCode.Length > 0 ? s.RoomCode : "–";
+            p.Text(local ? "Raumcode" : "Online-Code", lx + 426, 56, 22, Pal.Dim, Align.Right);
+            string code = local ? s.RoomCode : s.OnlineCode.Length > 0 ? s.OnlineCode : "–";
             p.Title(code, lx + 26, 118, 80, Pal.Yellow, Align.Left, -1, null, 286);
             if (Ui.Button("kopieren", lx + 328, 92, 104, 52, _t - _copied < 1.5f ? "Kopiert" : "Kopieren", BtnStyle.Quiet, true, 20))
             {
-                GUIUtility.systemCopyBuffer = s.RoomCode;
+                WebPage.Copy(WebPage.Invite(code));
                 _copied = _t;
             }
-            if (_app.Server != null)
+            if (_app.Server != null && _app.Server.Port > 0)
                 p.Text("IP " + LanParty.Core.RoomCode.IpText(LanInfo.BestAddress())
                         + (_app.Server.Port != Proto.DefaultPort ? ":" + _app.Server.Port : ""),
                     lx + 26, 164, 20, Pal.Dim);
             else if (s.Dedicated) p.Text("Dedicated Server", lx + 26, 164, 20, Pal.Lime);
+            else if (!local && code.Length > 1)
+                p.Text("Beitritt mit diesem Code von überall", lx + 26, 164, 20, Pal.Dim);
+            if (row) OnlineRow(p, lx, 188, s.OnlineCode);
             p.Pop();
 
             int n = s.Players.Count, cols = n > 12 ? 2 : 1, rows = Mx.CeilDiv(Mathf.Max(n, 1), cols);
             float rh = cols == 1 ? 50 : 41, ph = 74 + rows * rh + 14;
             Ui.SlideIn(_age, 1, -480, 0);
-            p.Card(lx, 200, 452, ph, Pal.Panel.A(.95f));
-            p.Title($"{s.HumanCount} Spieler" + (n > s.HumanCount ? $" + {n - s.HumanCount} Bots" : ""), lx + 26, 238, 34, Color.white, Align.Left);
+            p.Card(lx, 200 + down, 452, ph, Pal.Panel.A(.95f));
+            p.Title($"{s.HumanCount} Spieler" + (n > s.HumanCount ? $" + {n - s.HumanCount} Bots" : ""), lx + 26, 238 + down, 34, Color.white,
+                Align.Left);
 
             for (int i = 0; i < n; i++)
             {
                 var pl = s.Players[i];
-                float w = cols == 1 ? 412 : 204, x = lx + 20 + i / rows * 208, y = 268 + i % rows * rh;
+                float w = cols == 1 ? 412 : 204, x = lx + 20 + i / rows * 208, y = 268 + down + i % rows * rh;
                 float k = Ui.Anim("lp" + pl.Id, 1, 12);
                 bool me = pl.Slot == Net.MySlot;
                 p.Push();
@@ -330,13 +342,7 @@ namespace LanParty.Client
                 note = "Der Chef startet das Spiel";
             }
             if (Ui.Button("figur2", cx - 440, 970, 230, 70, "Neuer Look", BtnStyle.Normal, true, 28, "pickup"))
-            {
-                var c = Settings.Look.Color;
-                Settings.Look = Avatar.Random(new Rng(Random.Range(0, 1 << 30)));
-                Settings.Look.Color = c;
-                Settings.Save();
-                _app.ProfileChanged();
-            }
+                _app.Menus.Dress();
             if (Ui.Button("raus", cx + 210, 970, 210, 70, "Verlassen", BtnStyle.Quiet, true, 28, "ui_back"))
             {
                 if (_app.Server != null && S.HumanCount > 1)
@@ -944,6 +950,35 @@ namespace LanParty.Client
             }
         }
 
+        private float _copiedOnline = -9;
+
+        /// <summary>Zweite Zeile unter dem Raumcode: Ist der Raum auch übers Internet erreichbar?</summary>
+        private void OnlineRow(Painter p, float x, float y, string code)
+        {
+            var o = _app.Online;
+            p.Rect(x + 26, y - 4, 400, 2, Color.white.A(.12f));
+            if (code.Length > 0)
+            {
+                p.Text("Online", x + 26, y + 20, 22, Pal.Soft);
+                p.Text(code, x + 108, y + 20, 32, Pal.Cyan, Align.Left, Typeface.Title);
+                if (Ui.Button("kopieren2", x + 328, y, 104, 42, _t - _copiedOnline < 1.5f ? "Kopiert" : "Kopieren", BtnStyle.Quiet, true, 19))
+                {
+                    WebPage.Copy(WebPage.Invite(code));
+                    _copiedOnline = _t;
+                }
+            }
+            else if (_app.Server == null) p.Text("Nur im LAN erreichbar", x + 26, y + 20, 21, Pal.Dim);
+            else if (o != null && o.State != RelayHost.Mode.Failed)
+                p.Text("Online wird geöffnet …", x + 26, y + 20, 22, Pal.Soft);
+            else
+            {
+                p.Text(o == null ? "Freunde von auswärts?" : o.Problem, x + 26, y + 20, o == null ? 21 : 17, o == null ? Pal.Dim : Pal.Red,
+                    Align.Left, null, 0, null, 0, 265);
+                if (Ui.Button("online", x + 300, y, 132, 42, o == null ? "Online öffnen" : "Nochmal", BtnStyle.Normal, true, 18))
+                    _app.GoOnline();
+            }
+        }
+
         private float _botsOnly;    // Sekunden, seit kein Mensch mehr mitspielt
 
         /// <summary>Spielen nur noch Bots, kann man vorspulen oder den Rest überspringen.</summary>
@@ -1034,7 +1069,9 @@ namespace LanParty.Client
                 p.Title("Und die anderen?", cx, y + 60, 50, Pal.Yellow);
                 p.Paragraph("Das Spiel läuft auf deinem Rechner. Du kannst es an den nächsten Spieler übergeben – Punkte und Runde bleiben erhalten – oder den Raum für alle schließen.",
                     cx - 250, y + 122, 500, 26, Color.white, Align.Center);
-                if (Ui.Button("uebergabe", cx - 250, y + h - 278, 500, 76, "Übergeben und gehen", BtnStyle.Primary))
+                bool heir = !WebPage.Active && S.Players.Exists(o => !o.Bot && o.Online && o.Slot != Net.MySlot && o.Address != 0);
+                if (Ui.Button("uebergabe", cx - 250, y + h - 278, 500, 76, heir ? "Übergeben und gehen" : "Übergabe geht nur im LAN",
+                        BtnStyle.Primary, heir))
                     _app.LeaveRoom(true);
                 if (Ui.Button("schliessen", cx - 250, y + h - 188, 500, 76, "Raum für alle schließen", BtnStyle.Danger))
                     _app.LeaveRoom(false);

@@ -220,6 +220,9 @@ namespace LanParty.Client
         /// <summary>Startet dieselbe EXE als Dedicated Server, sucht sie im LAN, eröffnet dort einen Raum und spielt kurz.</summary>
         private IEnumerator DedicatedServer()
         {
+#if UNITY_WEBGL && !UNITY_EDITOR
+            yield break;
+#else
             const int port = Proto.DefaultPort + Proto.PortRange - 1;
             string exe = Application.dataPath.Replace("_Data", ".exe");
             if (!File.Exists(exe))
@@ -275,6 +278,8 @@ namespace LanParty.Client
                 Fail("Der Dedicated Server beendet sich nicht auf Befehl.");
                 process.Kill();
             }
+#endif
+
         }
 
         private IEnumerator Measure(MinigameInfo info, string file)

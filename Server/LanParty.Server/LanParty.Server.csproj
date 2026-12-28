@@ -9,6 +9,8 @@
     <TieredPGO>true</TieredPGO>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Kestrel liefert die Browserversion aus und nimmt deren WebSockets an -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <Compile Include="*.cs" />
     <ProjectReference Include="../LanParty.Shared/LanParty.Shared.csproj" />
   </ItemGroup>

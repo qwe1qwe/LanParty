@@ -1,12 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Net;
-using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using LanParty.Core;
-using LiteNetLib;
 
 namespace LanParty.Net
 {
@@ -29,31 +26,34 @@ namespace LanParty.Net
 
         /// <summary>Adresse, die in Raumcodes steht (0 = automatisch).</summary>
         public uint PublicIp;
+
+        /// <summary>UDP für LAN und Direktverbindung. Im Browser gibt es das nicht.</summary>
+        public bool Udp = true;
+
+        /// <summary>false: kein eigener Thread, der Aufrufer ruft <see cref="ServerHost.Pump"/> in jedem Bild auf (Browser).</summary>
+        public bool Threaded = true;
         public Action<string> Log = _ => { };
     }
 
     /// <summary>
     /// Netzwerkserver mit einem oder mehreren Räumen. Läuft in einem eigenen Thread – im Spiel des Hosts genauso wie im
-    /// Dedicated Server. Auch der Host selbst verbindet sich ganz normal per UDP, es gibt also keinen Sonderweg.
+    /// Dedicated Server. Spieler kommen über UDP (LAN) oder über <see cref="Links"/> (Unity Relay, WebSocket); im Raum macht das
+    /// keinen Unterschied.
     /// </summary>
-    public sealed class ServerHost : INetEventListener, IDisposable
+    public sealed class ServerHost : IDisposable
     {
         private sealed class Hosted : IRoomLink
         {
             public int Index;
             public Room Room;
-            public readonly NetPeer[] Peers = new NetPeer[Proto.MaxPlayers];
+            public readonly Peer[] Peers = new Peer[Proto.MaxPlayers];
             public ServerHost Owner;
 
             public void Send(int slot, NetWriter w, bool reliable)
             {
                 var p = Peers[slot];
-                if (p == null || p.ConnectionState != ConnectionState.Connected) return;
-                // Passt ein Zustand einmal nicht in ein Paket, geht er zuverlässig (dann darf er zerteilt werden).
-                var m = reliable || w.Length > p.GetMaxSinglePacketSize(DeliveryMethod.Sequenced)
-                    ? DeliveryMethod.ReliableOrdered
-                    : DeliveryMethod.Sequenced;
-                p.Send(w.Data, 0, w.Length, 0, m);
+                if (p == null) return;
+                p.Send(w.Data, w.Length, reliable);
                 Owner.BytesOut += w.Length;
             }
 
@@ -62,17 +62,11 @@ namespace LanParty.Net
                 var p = Peers[slot];
                 if (p == null) return;
                 Peers[slot] = null;
-                p.Tag = null;
-                Owner._net.DisconnectPeer(p, new[] { (byte)why });
+                p.Room = null;
+                p.Close(why);
             }
 
             public int PingOf(int slot) => Peers[slot]?.Ping ?? 0;
-        }
-
-        private sealed class Tag
-        {
-            public Hosted Room;
-            public int Slot;
         }
 
         public readonly ServerConfig Config;
@@ -84,51 +78,47 @@ namespace LanParty.Net
 
         public float LoadPercent { get; private set; }
 
-        private readonly NetManager _net;
+        /// <summary>Hier melden sich alle Verbindungen an, die nicht über UDP kommen.</summary>
+        public readonly LinkHub Links = new LinkHub();
+
+        private readonly List<IServerTransport> _transports = new List<IServerTransport>();
         private readonly List<Hosted> _rooms = new List<Hosted>();
         private Thread _thread;
         private volatile bool _stop;
         private volatile Reject _closeReason = Reject.ServerClosing;
         private readonly Random _seed = new Random();
         private readonly NetWriter _info = new NetWriter(512);
+        private readonly Stopwatch _sw = Stopwatch.StartNew();
+        private double _next, _infoAt;
+        private volatile byte[] _describe = new byte[0];
+        private volatile string _onlineCode = "";
 
         public ServerHost(ServerConfig c)
         {
             Config = c;
-            _net = new NetManager(this)
-            {
-                AutoRecycle = true, UnconnectedMessagesEnabled = true, BroadcastReceiveEnabled = true, IPv6Enabled = false,
-                UpdateTime = 5,
-                DisconnectTimeout = 6000, PingInterval = 700, MtuDiscovery = false, MtuOverride = 1400
-            };
-        }
-
-        /// <summary>Belegte Ports gehören beim Durchprobieren dazu und sollen nicht als Ausnahme im Protokoll stehen.</summary>
-        private sealed class Quiet : INetLogger
-        {
-            public void WriteNet(NetLogLevel level, string str, params object[] args) { }
-
-            public static readonly Quiet Instance = new Quiet();
+            Links.Host = this;
+            _transports.Add(Links);
         }
 
         public bool Start()
         {
-            lock (Quiet.Instance)
+#if !UNITY_WEBGL || UNITY_EDITOR
+            if (Config.Udp)
             {
-                var log = NetDebug.Logger;
-                NetDebug.Logger = Quiet.Instance;
-                for (int i = 0; i < (Config.ExactPort ? 1 : Proto.PortRange) && Port == 0; i++)
-                    if (_net.Start(Config.Port + i)) Port = Config.Port + i;
-                NetDebug.Logger = log;
+                var udp = new UdpServer(this);
+                Port = udp.Start(Config.Port, Config.ExactPort ? 1 : Proto.PortRange);
+                if (Port == 0)
+                {
+                    Error = $"UDP-Port {Config.Port} ist belegt.";
+                    return false;
+                }
+                _transports.Add(udp);
             }
-            if (Port == 0)
-            {
-                Error = $"UDP-Port {Config.Port} ist belegt.";
-                return false;
-            }
+#endif
             if (!Config.Dedicated || Config.Restore != null)
                 OpenRoom(Config.OwnerHash, Config.Settings, Config.Restore);
-            Config.Log($"Server läuft auf UDP-Port {Port} ({(Config.Dedicated ? "Dedicated, bis zu " + Config.MaxRooms + " Räume" : "Host im Spiel")})");
+            Config.Log($"Server läuft {(Port > 0 ? "auf UDP-Port " + Port : "ohne UDP")} ({(Config.Dedicated ? "Dedicated, bis zu " + Config.MaxRooms + " Räume" : "Host im Spiel")})");
+            if (!Config.Threaded) return true;
             _thread = new Thread(Run) { IsBackground = true, Name = "LanParty-Server", Priority = ThreadPriority.AboveNormal };
             _thread.Start();
             return true;
@@ -149,12 +139,12 @@ namespace LanParty.Net
             if (idx >= Math.Min(8, Math.Max(1, Config.MaxRooms))) return null;
 
             var h = new Hosted { Index = idx, Owner = this };
-            uint ip = Config.PublicIp != 0 ? Config.PublicIp : LanInfo.BestAddress();
-            string code = RoomCode.Encode(ip, Port, idx);
+            string code = Port > 0 ? RoomCode.Encode(Config.PublicIp != 0 ? Config.PublicIp : LanInfo.BestAddress(), Port, idx) : "";
             int seed = _seed.Next();
 
             h.Room = restore != null ? new Room(h, code, restore, owner, seed) : new Room(h, code, Config.Dedicated, settings, owner, seed);
             if (Config.Dedicated) h.Room.S.Dedicated = true;
+            h.Room.S.OnlineCode = _onlineCode;
             h.Room.Log = m => Config.Log($"[{(code.Length > 0 ? code : "Raum " + idx)}] {m}");
             lock (_rooms) _rooms.Add(h);
             Config.Log($"Raum {code} geöffnet");
@@ -191,19 +181,38 @@ namespace LanParty.Net
                     mark = now;
                 }
             }
-            foreach (var r in _rooms) r.Room.Close(_closeReason);
-            _net.PollEvents();
-            Thread.Sleep(60);
-            _net.Stop();
+            Shutdown();
             FineTimer.Leave();
         }
+
+        private void Shutdown()
+        {
+            foreach (var r in _rooms) r.Room.Close(_closeReason);
+            foreach (var t in _transports) t.Stop();
+        }
+
+        /// <summary>Ohne eigenen Thread: alle fälligen Takte nachholen. Höchstens sechs je Bild, damit ein Hänger nicht nachwirkt.</summary>
+        public void Pump()
+        {
+            if (_stop || Config.Threaded) return;
+            double now = _sw.Elapsed.TotalSeconds;
+            if (now - _next > 0.25) _next = now;
+            for (int i = 0; i < 6 && _next <= now; i++)
+            {
+                _next += 1.0 / Proto.TickRate;
+                Step();
+            }
+        }
+
+        /// <summary>Code, unter dem dieser Server über Unity Relay erreichbar ist; leer = nur im LAN. Darf aus jedem Thread kommen.</summary>
+        public string OnlineCode { get => _onlineCode; set => _onlineCode = value ?? ""; }
 
         /// <summary>Ein Servertakt. Fehler eines Raums reißen die anderen nicht mit.</summary>
         public void Step()
         {
             try
             {
-                _net.PollEvents();
+                foreach (var t in _transports) t.Poll();
             }
             catch (Exception e)
             {
@@ -212,6 +221,7 @@ namespace LanParty.Net
             for (int i = _rooms.Count - 1; i >= 0; i--)
             {
                 var r = _rooms[i];
+                r.Room.ShowOnlineCode(_onlineCode);
                 try
                 {
                     r.Room.Tick();
@@ -228,7 +238,10 @@ namespace LanParty.Net
                     Config.Log($"Raum {r.Room.S.RoomCode} geschlossen (leer)");
                 }
             }
-            _net.TriggerUpdate();
+            foreach (var t in _transports) t.Flush();
+            if (_sw.Elapsed.TotalSeconds < _infoAt) return;
+            _infoAt = _sw.Elapsed.TotalSeconds + 1;
+            _describe = WriteInfo(0).ToArray();
         }
 
         /// <summary>Kurzer Zustandsbericht für die Konsole des Dedicated Servers.</summary>
@@ -256,11 +269,12 @@ namespace LanParty.Net
             _stop = true;
             if (_thread != null && _thread != Thread.CurrentThread) _thread.Join(1500);
             _thread = null;
+            if (!Config.Threaded) Shutdown();
         }
 
         public void Dispose()
         {
-            if (_thread != null) Stop(Reject.ServerClosing);
+            if (!_stop) Stop(Reject.ServerClosing);
         }
 
         /// <summary>Nur für Tests: Absturz ohne Abschied.</summary>
@@ -268,8 +282,9 @@ namespace LanParty.Net
         {
             _stop = true;
             _rooms.Clear();
-            _net.Stop(false);
             _thread?.Join(500);
+            foreach (var t in _transports)
+                if (t is ICrashable c) c.Crash();
             _thread = null;
         }
 
@@ -281,143 +296,113 @@ namespace LanParty.Net
             }
         }
 
-        // ---- LiteNetLib ----
-        public void OnConnectionRequest(ConnectionRequest request)
+        // ---------------------------------------------------------------- Spieler, unabhängig vom Verbindungsweg
+
+        /// <summary>Beitrittswunsch prüfen und einen Platz vergeben. Danach folgt <see cref="Connected"/>, sobald die Verbindung steht.</summary>
+        internal Reject Admit(byte[] hello, uint address, Peer peer)
         {
-            Reject why = Reject.BadData;
             try
             {
-                var r = new NetReader(request.Data.GetRemainingBytes());
-                if (r.Str(16) != Proto.AppId)
-                {
-                    Deny(request, Reject.BadData);
-                    return;
-                }
-                if (r.Int() != Proto.Version)
-                {
-                    Deny(request, Reject.WrongVersion);
-                    return;
-                }
+                var r = new NetReader(hello);
+                if (r.Str(16) != Proto.AppId) return Reject.BadData;
+                if (r.Int() != Proto.Version) return Reject.WrongVersion;
                 var mode = (JoinMode)r.Byte();
                 int index = r.Byte();
                 string name = r.Str(64);
                 var avatar = Avatar.Read(r);
                 ulong token = Room.HashToken(r.Str(64));
-                Hosted room = null;
+                Hosted room;
 
                 if (mode == JoinMode.Create)
                 {
                     room = OpenRoom(token, null, null);
-                    if (room == null)
-                    {
-                        Deny(request, Reject.NoFreeRoom);
-                        return;
-                    }
+                    if (room == null) return Reject.NoFreeRoom;
                 }
                 else
                     room = _rooms.Find(x => x.Index == index) ?? (mode == JoinMode.Any && _rooms.Count > 0 ? _rooms[0] : null);
                 if (room == null && mode == JoinMode.Any && Config.Dedicated) room = OpenRoom(token, null, null);
-                if (room == null)
-                {
-                    Deny(request, Reject.RoomNotFound);
-                    return;
-                }
-                uint ip = LanInfo.ToUInt(request.RemoteEndPoint.Address);
-                why = room.Room.TryJoin(name, avatar, token, ip, out int slot);
-                if (why != Reject.None)
-                {
-                    Deny(request, why);
-                    return;
-                }
-                var peer = request.Accept();
-                if (peer == null)
-                {
-                    room.Room.OnDisconnected(slot);
-                    return;
-                }
-                peer.Tag = new Tag { Room = room, Slot = slot };
+                if (room == null) return Reject.RoomNotFound;
+
+                var why = room.Room.TryJoin(name, avatar, token, address, out int slot);
+                if (why != Reject.None) return why;
+                peer.Room = room;
+                peer.Slot = slot;
                 room.Peers[slot] = peer;
+                return Reject.None;
             }
             catch (Exception e)
             {
                 if (!(e is ProtocolException)) Config.Log("FEHLER beim Beitritt: " + e);
-                Deny(request, Reject.BadData);
+                return Reject.BadData;
             }
         }
 
-        private static void Deny(ConnectionRequest q, Reject why) => q.Reject(new[] { (byte)why });
-
-        public void OnPeerConnected(NetPeer peer)
+        private static bool Seated(Peer peer, out Hosted room)
         {
-            if (peer.Tag is Tag t && t.Room.Peers[t.Slot] == peer) t.Room.Room.Welcome(t.Slot);
+            room = peer.Room as Hosted;
+            return room != null && room.Peers[peer.Slot] == peer;
         }
 
-        public void OnPeerDisconnected(NetPeer peer, DisconnectInfo info)
+        internal void Connected(Peer peer)
         {
-            if (peer.Tag is Tag t && t.Room.Peers[t.Slot] == peer)
-            {
-                t.Room.Peers[t.Slot] = null;
-                t.Room.Room.OnDisconnected(t.Slot);
-            }
+            if (Seated(peer, out var room)) room.Room.Welcome(peer.Slot);
         }
 
-        public void OnNetworkReceive(NetPeer peer, NetPacketReader reader, byte channel, DeliveryMethod method)
+        internal void Lost(Peer peer)
         {
-            if (!(peer.Tag is Tag t) || t.Room.Peers[t.Slot] != peer) return;
+            if (!Seated(peer, out var room)) return;
+            room.Peers[peer.Slot] = null;
+            room.Room.OnDisconnected(peer.Slot);
+        }
+
+        internal void Received(Peer peer, byte[] data, int offset, int length)
+        {
+            if (!Seated(peer, out var room)) return;
             try
             {
-                t.Room.Room.OnMessage(t.Slot, reader.RawData, reader.Position, reader.AvailableBytes);
+                room.Room.OnMessage(peer.Slot, data, offset, length);
             }
             catch (Exception e)
             {
                 // Was auch immer ein Client schickt: Es darf höchstens ihn selbst die Verbindung kosten.
-                Config.Log($"Ungültige Daten von Platz {t.Slot}: {(e is ProtocolException ? e.Message : e.ToString())}");
-                t.Room.Disconnect(t.Slot, Reject.BadData);
-                t.Room.Room.OnDisconnected(t.Slot);
+                Config.Log($"Ungültige Daten von Platz {peer.Slot}: {(e is ProtocolException ? e.Message : e.ToString())}");
+                room.Disconnect(peer.Slot, Reject.BadData);
+                room.Room.OnDisconnected(peer.Slot);
             }
         }
 
-        public void OnNetworkReceiveUnconnected(IPEndPoint from, NetPacketReader reader, UnconnectedMessageType type)
+        /// <summary>Selbstauskunft wie in der LAN-Suche, höchstens eine Sekunde alt. Darf aus jedem Thread gelesen werden.</summary>
+        public byte[] Describe() => _describe;
+
+        internal NetWriter WriteInfo(uint nonce)
         {
-            try
+            _info.Reset();
+            _info.Str(Proto.AppId);
+            _info.Byte(FoundRoom.Answer);
+            _info.UInt(nonce);
+            _info.Int(Proto.Version);
+            _info.Str(Config.Name, 48);
+            _info.Bool(Config.Dedicated);
+            _info.Byte(Config.Dedicated ? Math.Max(0, Math.Min(8, Config.MaxRooms) - _rooms.Count) : 0);
+            _info.Byte(_rooms.Count);
+
+            foreach (var h in _rooms)
             {
-                var r = new NetReader(reader.RawData, reader.Position, reader.AvailableBytes);
-                if (r.Str(16) != Proto.AppId || r.Byte() != LanSearch.Query) return;
-                uint nonce = r.UInt();
-
-                _info.Reset();
-                _info.Str(Proto.AppId);
-                _info.Byte(LanSearch.Answer);
-                _info.UInt(nonce);
-                _info.Int(Proto.Version);
-                _info.Str(Config.Name, 48);
-                _info.Bool(Config.Dedicated);
-                _info.Byte(Config.Dedicated ? Math.Max(0, Math.Min(8, Config.MaxRooms) - _rooms.Count) : 0);
-                _info.Byte(_rooms.Count);
-
-                foreach (var h in _rooms)
-                {
-                    var s = h.Room.S;
-                    _info.Byte(h.Index);
-                    _info.Str(s.RoomCode, 16);
-                    _info.Str(s.Settings.RoomName, 48);
-                    _info.Byte(s.HumanCount);
-                    _info.Byte(s.OnlineCount - s.HumanCount);
-                    _info.Byte((byte)s.Phase);
-                    _info.Byte(s.Round);
-                    _info.Byte(s.Settings.Rounds);
-                    _info.Bool(s.Settings.Locked);
-                    _info.UInt(s.SessionKey);
-                    _info.Str(s.Leader?.Name ?? "", 64);
-                }
-                _net.SendUnconnectedMessage(_info.Data, 0, _info.Length, from);
+                var s = h.Room.S;
+                _info.Byte(h.Index);
+                _info.Str(s.RoomCode, 16);
+                _info.Str(s.Settings.RoomName, 48);
+                _info.Byte(s.HumanCount);
+                _info.Byte(s.OnlineCount - s.HumanCount);
+                _info.Byte((byte)s.Phase);
+                _info.Byte(s.Round);
+                _info.Byte(s.Settings.Rounds);
+                _info.Bool(s.Settings.Locked);
+                _info.UInt(s.SessionKey);
+                _info.Str(s.Leader?.Name ?? "", 64);
             }
-            catch (ProtocolException)
-            { }
+            return _info;
         }
-
-        public void OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }
-        public void OnNetworkLatencyUpdate(NetPeer peer, int latency) { }
     }
 
     public enum JoinMode : byte { Any, ByIndex, Create }

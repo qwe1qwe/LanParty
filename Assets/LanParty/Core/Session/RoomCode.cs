@@ -112,6 +112,25 @@ namespace LanParty.Core
             return true;
         }
 
+        // ---------------------------------------------------------------- Online (Unity Relay)
+
+        /// <summary>Kennung vor Relay-Codes. Mit ihr sind sie acht Zeichen lang und mit keinem LAN-Code zu verwechseln.</summary>
+        private const string OnlinePrefix = "WW";
+
+        public static string FromRelay(string relayCode) => OnlinePrefix + Normalize(relayCode);
+
+        /// <summary>Ist das ein Online-Code? Ohne die Kennung wird er auch erkannt, solange er kein gültiger LAN-Code ist.</summary>
+        public static bool TryRelay(string code, out string relayCode)
+        {
+            relayCode = Normalize(code);
+            if (relayCode.Length == 8 && relayCode.StartsWith(OnlinePrefix, System.StringComparison.Ordinal))
+            {
+                relayCode = relayCode.Substring(2);
+                return true;
+            }
+            return relayCode.Length == 6 && !TryDecode(relayCode, out _, out _, out _);
+        }
+
         /// <summary>Großschreibung, Leerzeichen/Bindestriche raus, leicht verwechselbare Zeichen ersetzen.</summary>
         public static string Normalize(string s)
         {

@@ -16,6 +16,9 @@
 Server/**/bin/
 Server/**/obj/
 Server/publish/
+# Browserversion fürs Docker-Image, legt der Workflow hinein
+Server/web/*
+!Server/web/.gitkeep
 # Zertifikate und Lizenzen
 /.secrets/
 *.pfx

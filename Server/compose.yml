@@ -1,19 +1,19 @@
-# LAN PARTY – Dedicated Server
-#   docker compose up -d --build
+# LAN PARTY – Dedicated Server mit Browserversion
+#   docker compose pull
+#   docker compose up -d
 #   docker compose logs -f
 #
+# PC-Spieler finden den Server im LAN von allein, im Browser liegt das Spiel auf http://<Server>:8087.
+# Hinter Nginx Proxy Manager: „Websockets Support" einschalten, Ziel ist <Server>:8087.
 # Der Server speichert nichts, deshalb gibt es keinen Datenordner.
 services:
   lanparty:
-    build:
-      context: ..
-      dockerfile: Server/Dockerfile
-    image: lanparty-server
+    image: ghcr.io/qwe1qwe/lanparty:${LANPARTY_TAG}
     container_name: lanparty
     restart: unless-stopped
     # Host-Netzwerk, damit die automatische Serversuche (UDP-Rundruf) im Container ankommt.
     # Unter Docker Desktop (Windows/macOS) stattdessen die nächste Zeile durch
-    #   ports: ["${LANPARTY_PORT}:${LANPARTY_PORT}/udp"]
+    #   ports: ["${LANPARTY_PORT}:${LANPARTY_PORT}/udp", "${LANPARTY_WEB_PORT}:${LANPARTY_WEB_PORT}"]
     # ersetzen und in .env LANPARTY_PUBLIC_IP auf die LAN-Adresse des Rechners setzen.
     network_mode: host
     environment:
@@ -21,4 +21,5 @@ services:
       LANPARTY_ROOMS: ${LANPARTY_ROOMS}
       LANPARTY_NAME: ${LANPARTY_NAME}
       LANPARTY_PUBLIC_IP: ${LANPARTY_PUBLIC_IP}
+      LANPARTY_WEB_PORT: ${LANPARTY_WEB_PORT}
       TZ: ${TZ}

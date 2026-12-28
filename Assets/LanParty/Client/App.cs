@@ -2,6 +2,7 @@ using System;
 using System.Net;
 using LanParty.Core;
 using LanParty.Net;
+using LanParty.Online;
 using UnityEngine;
 using Avatar = LanParty.Core.Avatar;
 
@@ -65,7 +66,7 @@ namespace LanParty.Client
             Net = new GameClient(MakeProfile()) { TakeOver = TakeOver };
             Menus = new Menus(this);
             Room = new RoomUi(this);
-            ReadArgs(Environment.GetCommandLineArgs());
+            ReadArgs(WebPage.Active ? WebPage.Arguments() : Environment.GetCommandLineArgs());
             SelfTest.StartIfWanted(Environment.GetCommandLineArgs());
         }
 
@@ -77,8 +78,62 @@ namespace LanParty.Client
         {
             if (_autoJoin == null || Net.State == GameClient.Mode.Connecting) return;
             bool noAnswer = Net.State == GameClient.Mode.Lost && Net.LastReject == Reject.None;
+#if !UNITY_WEBGL || UNITY_EDITOR
             if (noAnswer && Time.realtimeSinceStartup < _autoJoinUntil && Net.JoinAddress(_autoJoin)) return;
+#endif
             _autoJoin = null;
+        }
+
+        /// <summary>
+        /// Raumcode aus LAN oder Internet, auch als kompletter Einladungslink. Im Browser zählen außerdem die Räume auf dem
+        /// Server, von dem die Seite stammt.
+        /// </summary>
+        public bool JoinCode(string code)
+        {
+            int link = code.LastIndexOf("code=", StringComparison.OrdinalIgnoreCase);
+            if (link >= 0) code = code.Substring(link + 5);
+            if (RoomCode.TryRelay(code, out string relay))
+            {
+                Net.Join(() => new RelayDialer(relay), JoinMode.Any, 0, "Verbinde über das Internet …");
+                return true;
+            }
+#if UNITY_WEBGL && !UNITY_EDITOR
+            _wantedRoom = RoomCode.Normalize(code);
+            _wantedUntil = Time.realtimeSinceStartup + 5;
+            _roomSearch = WebPage.Search();
+            return true;
+#else
+            return Net.JoinCode(code);
+#endif
+
+        }
+#if UNITY_WEBGL && !UNITY_EDITOR
+        private string _wantedRoom;
+        private float _wantedUntil;
+        private RoomSearch _roomSearch;
+
+        private void FindWantedRoom()
+        {
+            if (_roomSearch == null) return;
+            _roomSearch.Poll();
+            var hit = _roomSearch.Rooms.Find(r => !r.CanCreate && r.Code == _wantedRoom);
+            if (hit == null && Time.realtimeSinceStartup < _wantedUntil) return;
+            _roomSearch.Dispose();
+            _roomSearch = null;
+            if (hit != null) Join(hit);
+            else Menus.Error("Diesen Raum gibt es hier nicht. Aus dem Browser kommst du in Räume auf dieser Seite und in Online-Räume.");
+        }
+#endif
+        public void Join(FoundRoom r)
+        {
+            var mode = r.CanCreate ? JoinMode.Create : JoinMode.ByIndex;
+            int index = r.CanCreate ? 0 : r.Index;
+#if UNITY_WEBGL && !UNITY_EDITOR
+            Net.Join(WebPage.Dial, mode, index, "Verbinde …");
+#else
+            Net.Join(r.EndPoint, mode, index);
+#endif
+
         }
 
         private static PlayerProfile MakeProfile() => new PlayerProfile
@@ -95,7 +150,7 @@ namespace LanParty.Client
             if (InRoom) Net.SendProfile();
         }
 
-        /// <summary>Startparameter, z. B. für Launcher: -name Max -join 192.168.1.20 | -code K7QPX | -host</summary>
+        /// <summary>Startparameter, z. B. für Launcher: -name Max -join 192.168.1.20 | -code K7QPX | -host [-online]</summary>
         private void ReadArgs(string[] a)
         {
             string Get(string k)
@@ -110,26 +165,56 @@ namespace LanParty.Client
                 ProfileChanged();
             }
             if (Get("-token") != null) Net.Profile.Token = Get("-token");
+#if !UNITY_WEBGL || UNITY_EDITOR
             if (Get("-join") != null)
             {
                 _autoJoin = Get("-join");
                 _autoJoinUntil = Time.realtimeSinceStartup + 25;
                 if (!Net.JoinAddress(_autoJoin)) _autoJoin = null;
             }
-            else if (Get("-code") != null) Net.JoinCode(Get("-code"));
-            else if (Array.IndexOf(a, "-host") >= 0) Host(new RoomSettings { RoomName = Settings.RoomName });
+            else
+#endif
+            if (Get("-code") != null)
+                JoinCode(Get("-code"));
+            else if (Array.IndexOf(a, "-host") >= 0)
+                Host(new RoomSettings { RoomName = Settings.RoomName }, Array.IndexOf(a, "-online") >= 0);
         }
 
         // ---------------------------------------------------------------- Hosten und Beenden
 
         public string HostError = "";
 
-        public bool Host(RoomSettings s)
+        /// <summary>Zugang übers Internet, solange dieser Rechner hostet; null = nur im LAN.</summary>
+        public RelayHost Online { get; private set; }
+
+        private RelayHost _leaving;    // verschickt nach dem Schließen noch die Abschiede
+        private float _leavingUntil;
+
+        public void GoOnline()
+        {
+            if (Server == null) return;
+            Online?.Dispose();
+            Online = new RelayHost(Server);
+        }
+
+        private void PollOnline()
+        {
+            Server?.Pump();
+            Online?.Poll();
+            if (_leaving == null) return;
+            _leaving.Poll();
+            if (!_leaving.Idle && Time.realtimeSinceStartup < _leavingUntil) return;
+            _leaving.Dispose();
+            _leaving = null;
+        }
+
+        public bool Host(RoomSettings s, bool online = false)
         {
             StopServer(Reject.RoomClosed);
             Server = new ServerHost(new ServerConfig
             {
                 Settings = s, OwnerHash = LanParty.Core.Room.HashToken(Net.Profile.Token), Name = s.RoomName,
+                Udp = !WebPage.Active, Threaded = !WebPage.Active,
                 Log = m => Debug.Log("[Server] " + m)
             });
             if (!Server.Start())
@@ -139,7 +224,12 @@ namespace LanParty.Client
                 return false;
             }
             HostError = "";
+#if UNITY_WEBGL && !UNITY_EDITOR
+            Net.Join(() => new LocalLink(Server.Links), JoinMode.Any, 0, "Raum wird geöffnet …");
+#else
             Net.Join(new IPEndPoint(IPAddress.Loopback, Server.Port), JoinMode.ByIndex, 0);
+#endif
+            if (online || WebPage.Active) GoOnline();
             return true;
         }
 
@@ -162,6 +252,11 @@ namespace LanParty.Client
             if (Server == null) return;
             Server.Stop(why);
             Server = null;
+            if (Online == null) return;
+            _leaving?.Dispose();
+            _leaving = Online;
+            _leavingUntil = Time.realtimeSinceStartup + 1.5f;
+            Online = null;
         }
 
         /// <summary>Raum verlassen. Als Host: handOver = Partie an den nächsten Spieler übergeben, sonst für alle schließen.</summary>
@@ -185,6 +280,9 @@ namespace LanParty.Client
             Net?.Leave();
             StopServer(Reject.ServerClosing);
             Net?.Dispose();
+            for (int i = 0; i < 3 && _leaving != null; i++) _leaving.Poll();
+            _leaving?.Dispose();
+            _leaving = null;
         }
 
         // ---------------------------------------------------------------- Bildablauf
@@ -193,8 +291,12 @@ namespace LanParty.Client
         {
             _dt = Mathf.Min(Time.unscaledDeltaTime, .1f);
             In.Poll(_dt);
+            PollOnline();
             Net.Poll();
             AutoJoin();
+#if UNITY_WEBGL && !UNITY_EDITOR
+            FindWantedRoom();
+#endif
             if (_wasInRoom && !InRoom && Net.State != GameClient.Mode.Connecting)
             {
                 PauseOpen = false;
@@ -206,7 +308,13 @@ namespace LanParty.Client
             Sound.Update(_dt);
             SwitchView();
             bool view = InRoom && View != null && View.Game == Net.Game;
-            if (InRoom && (In.PauseDown && !Ui.Editing))
+            if (Menus.Dressing && (!InRoom || Net.Session.Phase != Phase.Lobby)) Menus.Undress();
+            if (Menus.Dressing && !PauseOpen && !Ui.Editing && (In.PauseDown || In.Back))
+            {
+                Menus.Undress();
+                Sound.Play("ui_back", .7f);
+            }
+            else if (InRoom && In.PauseDown && !Ui.Editing)
             {
                 PauseOpen = !PauseOpen;
                 Sound.Play(PauseOpen ? "ui_click" : "ui_back", .7f);
@@ -221,7 +329,7 @@ namespace LanParty.Client
 
             if (InRoom)
             {
-                if (view && !Room.HidesGame)
+                if (view && !Room.HidesGame && !Menus.Dressing)
                 {
                     View.Alpha = Mathf.Clamp01(_acc * Proto.TickRate);
                     View.Run(_dt);
@@ -243,6 +351,7 @@ namespace LanParty.Client
 
         private void LateUpdate()
         {
+            Online?.Flush();
             IconAtlas.Render();
             Gfx.Flush();
             Canvas.Present();
@@ -290,7 +399,7 @@ namespace LanParty.Client
                 n++;
                 if (!view || !View.Live || Net.State != GameClient.Mode.Online) continue;
                 var f = new InputFrame { Seq = _seq++ };
-                if (!PauseOpen && !Ui.Editing) View.Read(ref f);
+                if (!PauseOpen && !Ui.Editing && !Menus.Dressing) View.Read(ref f);
                 else View.Read(ref f, true);
                 View.Predict(f);
                 Net.SendInput(f);

@@ -14,9 +14,11 @@ namespace LanParty.Net
 
         [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")]
         private static extern uint End(uint milliseconds);
-
+#if UNITY_WEBGL && !UNITY_EDITOR
+        private static bool Windows => false;
+#else
         private static bool Windows => Environment.OSVersion.Platform == PlatformID.Win32NT;
-
+#endif
         public static void Enter()
         {
             if (!Windows) return;
